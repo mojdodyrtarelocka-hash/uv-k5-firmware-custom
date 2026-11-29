@@ -79,7 +79,7 @@ static const uint8_t micro_font[] = {
     0x18, 0x04, 0x03, // 20: /
     0x12, 0x15, 0x09, // 21: S
     0x01, 0x1F, 0x01, // 22: T
-    0x1F, 0x1F, 0x1F, // 23: █ (курсор)
+    0x1F, 0x1F, 0x1F, // 23: █ (консольный курсор)
     0x1F, 0x11, 0x1F, // 24: 0 (ноль)
     0x12, 0x1F, 0x10  // 25: 1 (единица)
 };
@@ -94,10 +94,19 @@ static void write_byte(uint8_t *ptr, uint16_t offset, uint8_t val) {
     memcpy(ptr + offset, &val, 1);
 }
 
-static void draw_status_text(uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y) {
+// Рисует текст в верхней строке (gStatusLine), при glitch_mode > 0 часть или все буквы заменяются на 0/1
+static void draw_status_glitchable(uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y, uint8_t glitch_mode) {
     uint8_t *sl = (uint8_t *)gStatusLine;
+    uint8_t glitch_start = (fast_rand() % (len > 4 ? len - 3 : 1));
+    uint8_t glitch_end = glitch_start + 3 + (fast_rand() % 5);
+
     for (uint8_t i = 0; i < len; i++) {
         uint8_t ch = read_byte(str, i);
+        if (ch != 19 && glitch_mode > 0) {
+            if (glitch_mode == 2 || (i >= glitch_start && i <= glitch_end)) {
+                ch = (fast_rand() & 1) ? 25 : 24; // Подменяем букву на '1' или '0'
+            }
+        }
         if (ch > 25) ch = 19;
         for (uint8_t col = 0; col < 3; col++) {
             uint8_t px = x + i * 4 + col;
@@ -109,10 +118,19 @@ static void draw_status_text(uint8_t x, const uint8_t *str, uint8_t len, uint8_t
     }
 }
 
-static void draw_micro_text(uint8_t page, uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y) {
+// Рисует текст в основной области (gFrameBuffer), при glitch_mode > 0 буквы рассыпаются в 0/1
+static void draw_micro_glitchable(uint8_t page, uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y, uint8_t glitch_mode) {
     uint8_t *fb = (uint8_t *)gFrameBuffer;
+    uint8_t glitch_start = (fast_rand() % (len > 3 ? len - 2 : 1));
+    uint8_t glitch_end = glitch_start + 2 + (fast_rand() % 4);
+
     for (uint8_t i = 0; i < len; i++) {
         uint8_t ch = read_byte(str, i);
+        if (ch != 19 && glitch_mode > 0) {
+            if (glitch_mode == 2 || (i >= glitch_start && i <= glitch_end)) {
+                ch = (fast_rand() & 1) ? 25 : 24; // '1' или '0'
+            }
+        }
         if (ch > 25) ch = 19;
         for (uint8_t col = 0; col < 3; col++) {
             uint8_t px = x + i * 4 + col;
@@ -124,59 +142,7 @@ static void draw_micro_text(uint8_t page, uint8_t x, const uint8_t *str, uint8_t
     }
 }
 
-// Рисует одиночный символ 0 или 1 с наложением (OR), чтобы создавать матричные капли
-static void draw_binary_bit(uint8_t page, uint8_t x, uint8_t bit_char, uint8_t shift_y) {
-    uint8_t *fb = (uint8_t *)gFrameBuffer;
-    if (page >= 6 || x >= 125) return;
-    for (uint8_t col = 0; col < 3; col++) {
-        uint8_t bits = read_byte(micro_font, bit_char * 3 + col) << shift_y;
-        uint8_t cur = read_byte(fb, page * 128 + x + col);
-        write_byte(fb, page * 128 + x + col, cur | bits);
-    }
-}
-
-static void render_matrix_glitch(bool heavy) {
-    uint8_t *fb = (uint8_t *)gFrameBuffer;
-    uint8_t *sl = (uint8_t *)gStatusLine;
-
-    if (heavy) {
-        memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
-        // Вспышка из 24 случайных нулей и единиц по всему экрану + глитч-полосы
-        for (uint8_t k = 0; k < 24; k++) {
-            uint8_t pg = fast_rand() % 6;
-            uint8_t x = (fast_rand() % 30) * 4 + 2;
-            uint8_t ch = (fast_rand() & 1) ? 25 : 24; // '1' или '0'
-            uint8_t sy = fast_rand() % 3;
-            draw_binary_bit(pg, x, ch, sy);
-        }
-        for (uint8_t n = 0; n < 18; n++) {
-            uint16_t pos = fast_rand() % 896;
-            write_byte(fb, pos, (uint8_t)(fast_rand() & 0x55));
-        }
-        uint8_t shift = (fast_rand() & 0x03) + 1;
-        for (uint8_t x = 127; x >= shift; x--) {
-            write_byte(sl, x, read_byte(sl, x - shift));
-        }
-    } else {
-        // Периодические бинарные глитчи (0 и 1 + цифровые штрихи) в пустых местах экрана
-        uint8_t count = (fast_rand() % 5) + 4; // от 4 до 8 символов '0'/'1'
-        for (uint8_t i = 0; i < count; i++) {
-            uint8_t pg = fast_rand() % 6; // страницы 0..5 (не задеваем строку 6 с НЕАКТИВНО)
-            uint8_t x = (fast_rand() % 30) * 4 + 2;
-            uint8_t ch = (fast_rand() & 1) ? 25 : 24; // '1' или '0'
-            uint8_t sy = (fast_rand() % 3) + 1;
-            draw_binary_bit(pg, x, ch, sy);
-
-            // Иногда добавляем вертикальный хвост-штрих над или под цифрой
-            if ((fast_rand() & 0x03) == 0 && pg > 0) {
-                write_byte(fb, (pg - 1) * 128 + x + 1, (uint8_t)(fast_rand() & 0xAA));
-            }
-        }
-    }
-    ST7565_BlitStatusLine();
-    ST7565_BlitFullScreen();
-}
-
+// Интро при включении: набор "/START QUARE" и бинарный распад надписи перед стартом моста
 static void play_typing_intro(void) {
     const uint8_t cmd_str[] = {20, 21, 22, 6, 7, 22, 19, 4, 5, 6, 7, 8};
 
@@ -186,52 +152,56 @@ static void play_typing_intro(void) {
 
     for (uint8_t len = 1; len <= 12; len++) {
         memset(gStatusLine, 0, sizeof(gStatusLine));
-        draw_status_text(1, cmd_str, len, 1);
+        draw_status_glitchable(1, cmd_str, len, 1, 0);
         uint8_t cursor = 23;
-        draw_status_text(1 + len * 4, &cursor, 1, 1);
+        draw_status_glitchable(1 + len * 4, &cursor, 1, 1, 0);
         ST7565_BlitStatusLine();
-        SYSTEM_DelayMs(65);
+        SYSTEM_DelayMs(60);
     }
 
     for (uint8_t blink = 0; blink < 2; blink++) {
         memset(gStatusLine, 0, sizeof(gStatusLine));
-        draw_status_text(1, cmd_str, 12, 1);
+        draw_status_glitchable(1, cmd_str, 12, 1, 0);
         ST7565_BlitStatusLine();
-        SYSTEM_DelayMs(80);
+        SYSTEM_DelayMs(75);
 
         uint8_t cursor = 23;
-        draw_status_text(1 + 12 * 4, &cursor, 1, 1);
+        draw_status_glitchable(1 + 12 * 4, &cursor, 1, 1, 0);
         ST7565_BlitStatusLine();
-        SYSTEM_DelayMs(80);
+        SYSTEM_DelayMs(75);
     }
 
+    // Команда "/START QUARE" рассыпается в 010101010101 перед переходом в режим моста
     for (uint8_t g = 0; g < 4; g++) {
-        render_matrix_glitch(true);
+        memset(gStatusLine, 0, sizeof(gStatusLine));
+        uint8_t jitter_x = 1 + (fast_rand() & 0x03);
+        draw_status_glitchable(jitter_x, cmd_str, 12, 1, 2);
+        ST7565_BlitStatusLine();
         SYSTEM_DelayMs(55);
     }
 }
 
-static void render_boot_screen(uint8_t dots, bool with_glitch) {
+// Основной экран ожидания: центр АБСОЛЮТНО пустой, лагают только сами надписи!
+// glitch_stage: 0 = норма, 1 = частичный бинарный лаг (ОЖИ00100 / НЕА0110НО), 2 = полный распад в 0101010
+static void render_boot_screen(uint8_t dots, uint8_t glitch_stage) {
     memset(gStatusLine, 0, sizeof(gStatusLine));
     memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
 
     const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 9, 19, 1, 10, 11, 12, 13, 14, 11, 15};
-    draw_status_text(1, txt_wait, 20, 1);
+    uint8_t top_x = (glitch_stage > 0) ? (1 + (fast_rand() & 0x01)) : 1;
+    draw_status_glitchable(top_x, txt_wait, 20, 1, glitch_stage);
 
     for (uint8_t d = 0; d < dots; d++) {
         uint8_t dot_ch = 18;
-        draw_status_text(1 + 80 + d * 3, &dot_ch, 1, 1);
+        draw_status_glitchable(top_x + 80 + d * 3, &dot_ch, 1, 1, 0);
     }
 
     const uint8_t txt_inact[] = {14, 15, 13, 16, 3, 11, 17, 14, 1};
-    draw_micro_text(6, 91, txt_inact, 9, 3);
+    uint8_t bot_x = (glitch_stage > 0) ? (91 - (fast_rand() & 0x01)) : 91;
+    draw_micro_glitchable(6, bot_x, txt_inact, 9, 3, glitch_stage);
 
-    if (with_glitch) {
-        render_matrix_glitch(false);
-    } else {
-        ST7565_BlitStatusLine();
-        ST7565_BlitFullScreen();
-    }
+    ST7565_BlitStatusLine();
+    ST7565_BlitFullScreen();
 }
 
 static uint16_t crc16_update(uint16_t crc, uint8_t data) {
@@ -300,23 +270,23 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
         }
         case CMD_SET_FREQ: {
             if (len == 4) {
-uint32_t freq = (uint32_t)b0 | ((uint32_t)b1 << 8) |
-((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
-BK4819_SetFrequency(freq);
-BK4819_PickRXFilterPathBasedOnFrequency(freq);
-}
-break;
-}
-case CMD_WRITE_REG: {
-if (len == 3) {
-uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
-BK4819_WriteRegister(b0, val);
-}
-break;
-}
-case CMD_READ_REG: {
-if (len == 1) {
-uint16_t val = BK4819_ReadRegister(b0);
+                uint32_t freq = (uint32_t)b0 | ((uint32_t)b1 << 8) |
+                                ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+                BK4819_SetFrequency(freq);
+                BK4819_PickRXFilterPathBasedOnFrequency(freq);
+            }
+            break;
+        }
+        case CMD_WRITE_REG: {
+            if (len == 3) {
+                uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
+                BK4819_WriteRegister(b0, val);
+            }
+            break;
+        }
+        case CMD_READ_REG: {
+            if (len == 1) {
+                uint16_t val = BK4819_ReadRegister(b0);
 uint8_t resp[] = {b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
 send_packet(CMD_READ_REG, resp, 3);
 }
@@ -385,7 +355,7 @@ BK4819_TurnsOffTones_TurnsOnRX();
 BK4819_SetupPowerAmplifier(0, 0);
 BACKLIGHT_TurnOn();
 play_typing_intro();
-render_boot_screen(dot_step, false);
+render_boot_screen(dot_step, 0);
 while (1) {
 uint16_t write_idx = DMA_CH0->ST & 0xFFFU;
 while (read_idx != write_idx) {
@@ -457,15 +427,25 @@ BK4819_TurnsOffTones_TurnsOnRX();
 BK4819_SetupPowerAmplifier(0, 0);
 dot_step = 1;
 play_typing_intro();
-render_boot_screen(dot_step, false);
+render_boot_screen(dot_step, 0);
 }
 } else {
-if (++anim_timer > 90000) {
+if (++anim_timer > 85000) {
 anim_timer = 0;
 dot_step = (dot_step % 3) + 1;
 glitch_counter++;
-bool do_glitch = (glitch_counter % 3 == 0);
-render_boot_screen(dot_step, do_glitch);
+// 0 = нормальный текст, 1 = частичный сбой (ОЖИ00100), 2 = полный бинарный сбой (0101010)
+uint8_t g_stage = 0;
+if (glitch_counter % 5 == 0) g_stage = 1;
+else if (glitch_counter % 9 == 0) g_stage = 2;
+render_boot_screen(dot_step, g_stage);
+// Если был сбой, делаем короткую быструю серию мерцания 01010 -> возврат к чистому тексту
+if (g_stage > 0) {
+SYSTEM_DelayMs(65);
+render_boot_screen(dot_step, (g_stage == 2) ? 1 : 0);
+SYSTEM_DelayMs(55);
+render_boot_screen(dot_step, 0);
+}
 }
 }
 }

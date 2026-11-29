@@ -337,7 +337,7 @@ break;
 }
 case CMD_BEEP: {
 if (len == 4) {
-uint16_t freq = (uint16_t)(payload) | ((uint16_t)((payload + 1)) << 8);   
+uint16_t freq = (uint16_t)(*payload) | ((uint16_t)(*(payload + 1)) << 8);
 uint16_t dur  = (uint16_t)(*(payload + 2)) | ((uint16_t)(*(payload + 3)) << 8);
 AUDIO_PlayBeep(freq);
 SYSTEM_DelayMs(dur);

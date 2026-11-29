@@ -32,7 +32,6 @@ enum {
     EVT_KEY_CHANGE    = 0x81
 };
 
-// Переиспользуем свободный системный буфер вместо выделения нового массива со скобками
 static uint8_t * const rx_buf = (uint8_t *)gFrameBuffer;
 static uint16_t rx_pos = 0;
 static uint8_t rx_state = 0;
@@ -52,10 +51,10 @@ static uint32_t fast_rand(void) {
     return rng_state;
 }
 
-// Сверхчеткий консольный микрошрифт 3x5 пикселей (по 3 байта на символ)
+// Консольный микрошрифт 3x5 пикселей (по 3 байта на символ)
 // 0:М 1:О 2:С 3:Т 4:Q 5:U 6:A 7:R 8:E 9::
 // 10:Ж 11:И 12:Д 13:А 14:Н 15:Е 16:К 17:В 18:. 19:ПРОБЕЛ
-// 20:/ 21:S 22:T 23:█(курсор)
+// 20:/ 21:S 22:T 23:█(курсор) 24:0(ноль) 25:1(единица)
 static const uint8_t micro_font[] = {
     0x1F, 0x02, 0x1F, // 0: М
     0x0E, 0x11, 0x0E, // 1: О
@@ -80,7 +79,9 @@ static const uint8_t micro_font[] = {
     0x18, 0x04, 0x03, // 20: /
     0x12, 0x15, 0x09, // 21: S
     0x01, 0x1F, 0x01, // 22: T
-    0x1F, 0x1F, 0x1F  // 23: █ (консольный курсор)
+    0x1F, 0x1F, 0x1F, // 23: █ (курсор)
+    0x1F, 0x11, 0x1F, // 24: 0 (ноль)
+    0x12, 0x1F, 0x10  // 25: 1 (единица)
 };
 
 static uint8_t read_byte(const uint8_t *ptr, uint16_t offset) {
@@ -97,7 +98,7 @@ static void draw_status_text(uint8_t x, const uint8_t *str, uint8_t len, uint8_t
     uint8_t *sl = (uint8_t *)gStatusLine;
     for (uint8_t i = 0; i < len; i++) {
         uint8_t ch = read_byte(str, i);
-        if (ch > 23) ch = 19;
+        if (ch > 25) ch = 19;
         for (uint8_t col = 0; col < 3; col++) {
             uint8_t px = x + i * 4 + col;
             if (px < 128) {
@@ -112,7 +113,7 @@ static void draw_micro_text(uint8_t page, uint8_t x, const uint8_t *str, uint8_t
     uint8_t *fb = (uint8_t *)gFrameBuffer;
     for (uint8_t i = 0; i < len; i++) {
         uint8_t ch = read_byte(str, i);
-        if (ch > 23) ch = 19;
+        if (ch > 25) ch = 19;
         for (uint8_t col = 0; col < 3; col++) {
             uint8_t px = x + i * 4 + col;
             if (px < 128 && page < 7) {
@@ -123,29 +124,52 @@ static void draw_micro_text(uint8_t page, uint8_t x, const uint8_t *str, uint8_t
     }
 }
 
+// Рисует одиночный символ 0 или 1 с наложением (OR), чтобы создавать матричные капли
+static void draw_binary_bit(uint8_t page, uint8_t x, uint8_t bit_char, uint8_t shift_y) {
+    uint8_t *fb = (uint8_t *)gFrameBuffer;
+    if (page >= 6 || x >= 125) return;
+    for (uint8_t col = 0; col < 3; col++) {
+        uint8_t bits = read_byte(micro_font, bit_char * 3 + col) << shift_y;
+        uint8_t cur = read_byte(fb, page * 128 + x + col);
+        write_byte(fb, page * 128 + x + col, cur | bits);
+    }
+}
+
 static void render_matrix_glitch(bool heavy) {
     uint8_t *fb = (uint8_t *)gFrameBuffer;
     uint8_t *sl = (uint8_t *)gStatusLine;
 
     if (heavy) {
-        for (uint16_t i = 0; i < 896; i++) {
-            uint32_t r = fast_rand();
-            uint8_t val = ((r & 0x07) == 0) ? (uint8_t)(r >> 8) : 0x00;
-            write_byte(fb, i, val);
+        memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
+        // Вспышка из 24 случайных нулей и единиц по всему экрану + глитч-полосы
+        for (uint8_t k = 0; k < 24; k++) {
+            uint8_t pg = fast_rand() % 6;
+            uint8_t x = (fast_rand() % 30) * 4 + 2;
+            uint8_t ch = (fast_rand() & 1) ? 25 : 24; // '1' или '0'
+            uint8_t sy = fast_rand() % 3;
+            draw_binary_bit(pg, x, ch, sy);
+        }
+        for (uint8_t n = 0; n < 18; n++) {
+            uint16_t pos = fast_rand() % 896;
+            write_byte(fb, pos, (uint8_t)(fast_rand() & 0x55));
         }
         uint8_t shift = (fast_rand() & 0x03) + 1;
         for (uint8_t x = 127; x >= shift; x--) {
             write_byte(sl, x, read_byte(sl, x - shift));
         }
     } else {
-        uint8_t drops = (fast_rand() % 5) + 3;
-        for (uint8_t d = 0; d < drops; d++) {
-            uint8_t col = fast_rand() % 126;
-            uint8_t pg = fast_rand() % 6;
-            uint8_t pat = (uint8_t)(fast_rand() & 0xAA);
-            write_byte(fb, pg * 128 + col, read_byte(fb, pg * 128 + col) ^ pat);
-            if (pg + 1 < 6) {
-                write_byte(fb, (pg + 1) * 128 + col, read_byte(fb, (pg + 1) * 128 + col) ^ (pat >> 1));
+        // Периодические бинарные глитчи (0 и 1 + цифровые штрихи) в пустых местах экрана
+        uint8_t count = (fast_rand() % 5) + 4; // от 4 до 8 символов '0'/'1'
+        for (uint8_t i = 0; i < count; i++) {
+            uint8_t pg = fast_rand() % 6; // страницы 0..5 (не задеваем строку 6 с НЕАКТИВНО)
+            uint8_t x = (fast_rand() % 30) * 4 + 2;
+            uint8_t ch = (fast_rand() & 1) ? 25 : 24; // '1' или '0'
+            uint8_t sy = (fast_rand() % 3) + 1;
+            draw_binary_bit(pg, x, ch, sy);
+
+            // Иногда добавляем вертикальный хвост-штрих над или под цифрой
+            if ((fast_rand() & 0x03) == 0 && pg > 0) {
+                write_byte(fb, (pg - 1) * 128 + x + 1, (uint8_t)(fast_rand() & 0xAA));
             }
         }
     }
@@ -181,9 +205,9 @@ static void play_typing_intro(void) {
         SYSTEM_DelayMs(80);
     }
 
-    for (uint8_t g = 0; g < 3; g++) {
+    for (uint8_t g = 0; g < 4; g++) {
         render_matrix_glitch(true);
-        SYSTEM_DelayMs(45);
+        SYSTEM_DelayMs(55);
     }
 }
 
@@ -255,7 +279,6 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
         case CMD_SCREEN_FULL: {
             if (len == 1024) {
                 memcpy(gStatusLine, payload, 128);
-                // Сдвигаем данные экрана с хвоста к началу, так как rx_buf совмещен с gFrameBuffer
                 memmove(gFrameBuffer, payload + 128, 896);
                 ST7565_BlitStatusLine();
                 ST7565_BlitFullScreen();
@@ -277,33 +300,33 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
         }
         case CMD_SET_FREQ: {
             if (len == 4) {
-                uint32_t freq = (uint32_t)b0 | ((uint32_t)b1 << 8) |
-                                ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
-                BK4819_SetFrequency(freq);
-                BK4819_PickRXFilterPathBasedOnFrequency(freq);
-            }
-            break;
-        }
-        case CMD_WRITE_REG: {
-            if (len == 3) {
-                uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
-                BK4819_WriteRegister(b0, val);
-            }
-            break;
-        }
-        case CMD_READ_REG: {
-            if (len == 1) {
-                uint16_t val = BK4819_ReadRegister(b0);
-                uint8_t resp[] = {b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
-                send_packet(CMD_READ_REG, resp, 3);
-            }
-            break;
-        }
-        case CMD_SET_GPIO: {
-            if (len == 1) {
-                if (b0 & 0x01) BACKLIGHT_TurnOn(); else BACKLIGHT_TurnOff();
-                if (b0 & 0x02) GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
-                else           GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
+uint32_t freq = (uint32_t)b0 | ((uint32_t)b1 << 8) |
+((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+BK4819_SetFrequency(freq);
+BK4819_PickRXFilterPathBasedOnFrequency(freq);
+}
+break;
+}
+case CMD_WRITE_REG: {
+if (len == 3) {
+uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
+BK4819_WriteRegister(b0, val);
+}
+break;
+}
+case CMD_READ_REG: {
+if (len == 1) {
+uint16_t val = BK4819_ReadRegister(b0);
+uint8_t resp[] = {b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
+send_packet(CMD_READ_REG, resp, 3);
+}
+break;
+}
+case CMD_SET_GPIO: {
+if (len == 1) {
+if (b0 & 0x01) BACKLIGHT_TurnOn(); else BACKLIGHT_TurnOff();
+if (b0 & 0x02) GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
+else           GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
 if (b0 & 0x04) AUDIO_AudioPathOn(); else AUDIO_AudioPathOff();
 }
 break;
@@ -390,7 +413,6 @@ if (rx_len > 1024) rx_state = 0;
 else rx_state = (rx_len == 0) ? 7 : 6;
 break;
 case 6:
-// Пишем входящий пакет в gStatusLine (первые 128B) и gFrameBuffer (остальные 896B)
 if (rx_pos < 128) {
 write_byte((uint8_t *)gStatusLine, rx_pos, b);
 } else {
@@ -408,13 +430,11 @@ case 8:
 rx_crc |= ((uint16_t)b << 8);
 if (rx_crc == calc_crc) {
 if (rx_cmd == CMD_SCREEN_FULL && rx_len == 1024) {
-// Данные уже лежат прямо в gStatusLine и gFrameBuffer!
 if (!esp_connected) esp_connected = true;
 idle_ticks = 0;
 ST7565_BlitStatusLine();
 ST7565_BlitFullScreen();
 } else {
-// Для коротких команд берем байты из gStatusLine
 handle_command(rx_cmd, (const uint8_t *)gStatusLine, rx_len);
 }
 }
@@ -444,7 +464,7 @@ if (++anim_timer > 90000) {
 anim_timer = 0;
 dot_step = (dot_step % 3) + 1;
 glitch_counter++;
-bool do_glitch = (glitch_counter % 4 == 0);
+bool do_glitch = (glitch_counter % 3 == 0);
 render_boot_screen(dot_step, do_glitch);
 }
 }

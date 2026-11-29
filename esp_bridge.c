@@ -43,8 +43,19 @@ static uint16_t calc_crc = 0;
 
 static bool esp_connected = false;
 static uint32_t idle_ticks = 0;
+static uint32_t rng_state = 0x1337C0DE;
+
+static uint32_t fast_rand(void) {
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return rng_state;
+}
 
 // Сверхчеткий консольный микрошрифт 3x5 пикселей (по 3 байта на символ)
+// 0:М 1:О 2:С 3:Т 4:Q 5:U 6:A 7:R 8:E 9::
+// 10:Ж 11:И 12:Д 13:А 14:Н 15:Е 16:К 17:В 18:. 19:ПРОБЕЛ
+// 20:/ 21:S 22:T 23:█(курсор)
 static const uint8_t micro_font[] = {
     0x1F, 0x02, 0x1F, // 0: М
     0x0E, 0x11, 0x0E, // 1: О
@@ -65,42 +76,140 @@ static const uint8_t micro_font[] = {
     0x1F, 0x04, 0x1B, // 16: К
     0x1F, 0x15, 0x0A, // 17: В
     0x00, 0x10, 0x00, // 18: .
-    0x00, 0x00, 0x00  // 19: ПРОБЕЛ
+    0x00, 0x00, 0x00, // 19: ПРОБЕЛ
+    0x18, 0x04, 0x03, // 20: /
+    0x12, 0x15, 0x09, // 21: S
+    0x01, 0x1F, 0x01, // 22: T
+    0x1F, 0x1F, 0x1F  // 23: █ (консольный курсор)
 };
 
+// Отрисовка текста в верхнюю статусную строку (gStatusLine, y=0..7)
+static void draw_status_text(uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y) {
+    uint8_t *sl = (uint8_t *)gStatusLine;
+    for (uint8_t i = 0; i < len; i++) {
+        uint8_t ch = *(str + i);
+        if (ch > 23) ch = 19;
+        for (uint8_t col = 0; col < 3; col++) {
+            uint8_t px = x + i * 4 + col;
+            if (px < 128) {
+                *(sl + px) = (*(micro_font + ch * 3 + col)) << shift_y;
+            }
+        }
+    }
+}
+
+// Отрисовка текста в основную область (gFrameBuffer, page 0..6)
 static void draw_micro_text(uint8_t page, uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y) {
     uint8_t *fb = (uint8_t *)gFrameBuffer;
     for (uint8_t i = 0; i < len; i++) {
         uint8_t ch = *(str + i);
-        if (ch > 19) ch = 19;
+        if (ch > 23) ch = 19;
         for (uint8_t col = 0; col < 3; col++) {
             uint8_t px = x + i * 4 + col;
-            if (px < 128 && page < 8) {
+            if (px < 128 && page < 7) {
                 *(fb + page * 128 + px) = (*(micro_font + ch * 3 + col)) << shift_y;
             }
         }
     }
 }
 
-static void render_boot_screen(uint8_t dots) {
+// Короткая вспышка цифрового глитча Матрицы
+static void render_matrix_glitch(bool heavy) {
+    uint8_t *fb = (uint8_t *)gFrameBuffer;
+    uint8_t *sl = (uint8_t *)gStatusLine;
+
+    if (heavy) {
+        // Сильный переходный глитч по всему экрану
+        for (uint16_t i = 0; i < 896; i++) {
+            uint32_t r = fast_rand();
+            *(fb + i) = ((r & 0x07) == 0) ? (uint8_t)(r >> 8) : 0x00;
+        }
+        // Сдвиг верхней строки на 2-4 пикселя в сторону
+        uint8_t shift = (fast_rand() & 0x03) + 1;
+        for (uint8_t x = 127; x >= shift; x--) {
+            *(sl + x) = *(sl + x - shift);
+        }
+    } else {
+        // Периодический легкий матричный шум в свободной зоне (страницы 0..5)
+        uint8_t drops = (fast_rand() % 5) + 3;
+        for (uint8_t d = 0; d < drops; d++) {
+            uint8_t col = fast_rand() % 126;
+            uint8_t pg = fast_rand() % 6;
+            uint8_t pat = (uint8_t)(fast_rand() & 0xAA);
+            *(fb + pg * 128 + col) ^= pat;
+            if (pg + 1 < 6) {
+                *(fb + (pg + 1) * 128 + col) ^= (pat >> 1);
+            }
+        }
+    }
+    ST7565_BlitStatusLine();
+    ST7565_BlitFullScreen();
+}
+
+// Фаза 1: Анимация набора "/START QUARE" по буквам в левом верхнем углу
+static void play_typing_intro(void) {
+    // "/START QUARE" -> 12 символов
+    const uint8_t cmd_str[] = {20, 21, 22, 6, 7, 22, 19, 4, 5, 6, 7, 8};
+
+    memset(gStatusLine, 0, sizeof(gStatusLine));
     memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
+    ST7565_BlitFullScreen();
 
-    // По центру экрана: "МОСТ QUARE: ОЖИДАНИЕ"
-    const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 9, 19, 1, 10, 11, 12, 13, 14, 11, 15};
-    uint8_t start_x = 18;
-    draw_micro_text(3, start_x, txt_wait, 20, 1);
-
-    // Точки ожидания: . .. ...
-    for (uint8_t d = 0; d < dots; d++) {
-        uint8_t dot_ch = 18;
-        draw_micro_text(3, start_x + 80 + d * 3, &dot_ch, 1, 1);
+    // Посимвольная печать с мигающим курсором
+    for (uint8_t len = 1; len <= 12; len++) {
+        memset(gStatusLine, 0, sizeof(gStatusLine));
+        draw_status_text(1, cmd_str, len, 1);
+        uint8_t cursor = 23;
+        draw_status_text(1 + len * 4, &cursor, 1, 1);
+        ST7565_BlitStatusLine();
+        SYSTEM_DelayMs(65);
     }
 
-    // В правом нижнем углу: "НЕАКТИВНО"
-    const uint8_t txt_inact[] = {14, 15, 13, 16, 3, 11, 17, 14, 1};
-    draw_micro_text(7, 91, txt_inact, 9, 3);
+    // Двойное мигание курсора в конце команды
+    for (uint8_t blink = 0; blink < 2; blink++) {
+        memset(gStatusLine, 0, sizeof(gStatusLine));
+        draw_status_text(1, cmd_str, 12, 1);
+        ST7565_BlitStatusLine();
+        SYSTEM_DelayMs(80);
 
-    ST7565_BlitFullScreen();
+        uint8_t cursor = 23;
+        draw_status_text(1 + 12 * 4, &cursor, 1, 1);
+        ST7565_BlitStatusLine();
+        SYSTEM_DelayMs(80);
+    }
+
+    // Серия из 3 быстрых глитч-кадров перед запуском моста
+    for (uint8_t g = 0; g < 3; g++) {
+        render_matrix_glitch(true);
+        SYSTEM_DelayMs(45);
+    }
+}
+
+// Фаза 3: Основной экран ожидания
+static void render_boot_screen(uint8_t dots, bool with_glitch) {
+    memset(gStatusLine, 0, sizeof(gStatusLine));
+    memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
+
+    // В левом верхнем углу (gStatusLine): "МОСТ QUARE: ОЖИДАНИЕ"
+    const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 9, 19, 1, 10, 11, 12, 13, 14, 11, 15};
+    draw_status_text(1, txt_wait, 20, 1);
+
+    // Точки ожидания сразу после текста: . .. ...
+    for (uint8_t d = 0; d < dots; d++) {
+        uint8_t dot_ch = 18;
+        draw_status_text(1 + 80 + d * 3, &dot_ch, 1, 1);
+    }
+
+    // В правом нижнем углу (страница 6): "НЕАКТИВНО"
+    const uint8_t txt_inact[] = {14, 15, 13, 16, 3, 11, 17, 14, 1};
+    draw_micro_text(6, 91, txt_inact, 9, 3);
+
+    if (with_glitch) {
+        render_matrix_glitch(false);
+    } else {
+        ST7565_BlitStatusLine();
+        ST7565_BlitFullScreen();
+    }
 }
 
 static uint16_t crc16_update(uint16_t crc, uint8_t data) {
@@ -127,7 +236,9 @@ static void send_packet(uint8_t cmd, const uint8_t *data, uint16_t len) {
 static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
     if (!esp_connected) {
         esp_connected = true;
+        memset(gStatusLine, 0, sizeof(gStatusLine));
         memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
+        ST7565_BlitStatusLine();
         ST7565_BlitFullScreen();
     }
     idle_ticks = 0;
@@ -140,16 +251,23 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
         }
         case CMD_SCREEN_FULL: {
             if (len == 1024) {
-                memcpy(gFrameBuffer, payload, 1024);
+                memcpy(gStatusLine, payload, 128);
+                memcpy(gFrameBuffer, payload + 128, 896);
+                ST7565_BlitStatusLine();
                 ST7565_BlitFullScreen();
             }
             break;
         }
         case CMD_SCREEN_LINE: {
             if (len == 129 && *payload < 8) {
-                uint8_t *fb = (uint8_t *)gFrameBuffer;
-                memcpy(fb + (*payload) * 128, payload + 1, 128);
-                ST7565_BlitLine(*payload);
+                if (*payload == 0) {
+                    memcpy(gStatusLine, payload + 1, 128);
+                    ST7565_BlitStatusLine();
+                } else {
+                    uint8_t *fb = (uint8_t *)gFrameBuffer;
+                    memcpy(fb + (*payload - 1) * 128, payload + 1, 128);
+                    ST7565_BlitLine(*payload - 1);
+                }
             }
             break;
         }
@@ -182,118 +300,115 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
                 uint8_t flags = *payload;
                 if (flags & 0x01) BACKLIGHT_TurnOn(); else BACKLIGHT_TurnOff();
                 if (flags & 0x02) GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
-                else              GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
-                if (flags & 0x04) AUDIO_AudioPathOn(); else AUDIO_AudioPathOff();
-            }
-            break;
-        }
-        case CMD_SET_PTT: {
-            if (len == 2 && *(payload + 1) == 0x5A) {
-                if (*payload == 1) {
-                    AUDIO_AudioPathOff();
-                    BK4819_TurnsOffTones_TurnsOnRX();
-                    BK4819_PrepareTransmit();
-                    SYSTEM_DelayMs(10);
-                    BK4819_TxOn_Beep();
-                } else {
-                    BK4819_TurnsOffTones_TurnsOnRX();
-                    BK4819_SetupPowerAmplifier(0, 0);
-                }
-            }
-            break;
-        }
-        case CMD_GET_TELEMETRY: {
-            uint16_t rssi = BK4819_GetRSSI();
-            uint8_t noise = BK4819_GetExNoiceIndicator();
-            uint8_t glitch = BK4819_GetGlitchIndicator();
-            uint8_t key = (uint8_t)KEYBOARD_Poll();
-            uint8_t ptt = !GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? 1 : 0;
-            uint16_t vbat = gBatteryVoltageAverage;
-            uint8_t resp[] = {
-                (uint8_t)(rssi & 0xFF), (uint8_t)(rssi >> 8),
-                noise, glitch, key, ptt,
-                (uint8_t)(vbat & 0xFF), (uint8_t)(vbat >> 8)
-            };
-            send_packet(CMD_GET_TELEMETRY, resp, 8);
-            break;
-        }
-        case CMD_BEEP: {
-            if (len == 4) {
-                uint16_t freq = (uint16_t)(*payload) | ((uint16_t)(*(payload + 1)) << 8);
-                uint16_t dur  = (uint16_t)(*(payload + 2)) | ((uint16_t)(*(payload + 3)) << 8);
-                AUDIO_PlayBeep(freq);
-                SYSTEM_DelayMs(dur);
-                BK4819_TurnsOffTones_TurnsOnRX();
-            }
-            break;
-        }
-    }
+else              GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
+if (flags & 0x04) AUDIO_AudioPathOn(); else AUDIO_AudioPathOff();
 }
-
+break;
+}
+case CMD_SET_PTT: {
+if (len == 2 && (payload + 1) == 0x5A) {
+if (payload == 1) {
+AUDIO_AudioPathOff();
+BK4819_TurnsOffTones_TurnsOnRX();
+BK4819_PrepareTransmit();
+SYSTEM_DelayMs(10);
+BK4819_TxOn_Beep();
+} else {
+BK4819_TurnsOffTones_TurnsOnRX();
+BK4819_SetupPowerAmplifier(0, 0);
+}
+}
+break;
+}
+case CMD_GET_TELEMETRY: {
+uint16_t rssi = BK4819_GetRSSI();
+uint8_t noise = BK4819_GetExNoiceIndicator();
+uint8_t glitch = BK4819_GetGlitchIndicator();
+uint8_t key = (uint8_t)KEYBOARD_Poll();
+uint8_t ptt = !GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? 1 : 0;
+uint16_t vbat = gBatteryVoltageAverage;
+uint8_t resp[] = {
+(uint8_t)(rssi & 0xFF), (uint8_t)(rssi >> 8),
+noise, glitch, key, ptt,
+(uint8_t)(vbat & 0xFF), (uint8_t)(vbat >> 8)
+};
+send_packet(CMD_GET_TELEMETRY, resp, 8);
+break;
+}
+case CMD_BEEP: {
+if (len == 4) {
+uint16_t freq = (uint16_t)(payload) | ((uint16_t)((payload + 1)) << 8);
+uint16_t dur  = (uint16_t)((payload + 2)) | ((uint16_t)((payload + 3)) << 8);
+AUDIO_PlayBeep(freq);
+SYSTEM_DelayMs(dur);
+BK4819_TurnsOffTones_TurnsOnRX();
+}
+break;
+}
+}
+}
 void ESP_Bridge_Run(void) {
-    KEY_Code_t last_key = KEY_INVALID;
-    bool last_ptt = false;
-    uint16_t read_idx = 0;
-    uint8_t dot_step = 1;
-    uint32_t anim_timer = 0;
-    uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
-
-    BK4819_TurnsOffTones_TurnsOnRX();
-    BK4819_SetupPowerAmplifier(0, 0);
-    BACKLIGHT_TurnOn();
-
-    render_boot_screen(dot_step);
-
-    while (1) {
-        uint16_t write_idx = DMA_CH0->ST & 0xFFFU;
-        while (read_idx != write_idx) {
-            uint8_t b = *(uart_buf + read_idx);
-            read_idx = (read_idx + 1) % sizeof(UART_DMA_Buffer);
-
-            switch (rx_state) {
-                case 0: if (b == SYNC1) rx_state = 1; break;
-                case 1: rx_state = (b == SYNC2) ? 2 : (b == SYNC1 ? 1 : 0); break;
-                case 2: rx_state = (b == SYNC3) ? 3 : 0; break;
-                case 3:
-                    rx_cmd = b;
-                    calc_crc = crc16_update(0xFFFF, b);
-                    rx_state = 4;
-                    break;
-                case 4:
-                    rx_len = b;
-                    calc_crc = crc16_update(calc_crc, b);
-                    rx_state = 5;
-                    break;
-                case 5:
-                    rx_len |= ((uint16_t)b << 8);
-                    calc_crc = crc16_update(calc_crc, b);
-                    rx_pos = 0;
-                    if (rx_len > 1030) rx_state = 0;
-                    else rx_state = (rx_len == 0) ? 7 : 6;
-                    break;
-                case 6:
-                    *(rx_buf + rx_pos++) = b;
-                    calc_crc = crc16_update(calc_crc, b);
-                    if (rx_pos >= rx_len) rx_state = 7;
-                    break;
-                case 7:
-                    rx_crc = b;
-                    rx_state = 8;
-                    break;
-                case 8:
-                    rx_crc |= ((uint16_t)b << 8);
-                    if (rx_crc == calc_crc) {
-                        handle_command(rx_cmd, rx_buf, rx_len);
-                    }
-                    rx_state = 0;
-                    break;
-            }
-        }
-
-        if (esp_connected) {
-            KEY_Code_t key = KEYBOARD_Poll();
-            bool ptt = !GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT);
-            if (key != last_key || ptt != last_ptt) {
+KEY_Code_t last_key = KEY_INVALID;
+bool last_ptt = false;
+uint16_t read_idx = 0;
+uint8_t dot_step = 1;
+uint32_t anim_timer = 0;
+uint8_t glitch_counter = 0;
+uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
+BK4819_TurnsOffTones_TurnsOnRX();
+BK4819_SetupPowerAmplifier(0, 0);
+BACKLIGHT_TurnOn();
+// Запускаем интро с набором "/START QUARE" и глитч-переходом
+play_typing_intro();
+render_boot_screen(dot_step, false);
+while (1) {
+uint16_t write_idx = DMA_CH0->ST & 0xFFFU;
+while (read_idx != write_idx) {
+uint8_t b = *(uart_buf + read_idx);
+read_idx = (read_idx + 1) % sizeof(UART_DMA_Buffer);
+switch (rx_state) {
+case 0: if (b == SYNC1) rx_state = 1; break;
+case 1: rx_state = (b == SYNC2) ? 2 : (b == SYNC1 ? 1 : 0); break;
+case 2: rx_state = (b == SYNC3) ? 3 : 0; break;
+case 3:
+rx_cmd = b;
+calc_crc = crc16_update(0xFFFF, b);
+rx_state = 4;
+break;
+case 4:
+rx_len = b;
+calc_crc = crc16_update(calc_crc, b);
+rx_state = 5;
+break;
+case 5:
+rx_len |= ((uint16_t)b << 8);
+calc_crc = crc16_update(calc_crc, b);
+rx_pos = 0;
+if (rx_len > 1030) rx_state = 0;
+else rx_state = (rx_len == 0) ? 7 : 6;
+break;
+case 6:
+*(rx_buf + rx_pos++) = b;
+calc_crc = crc16_update(calc_crc, b);
+if (rx_pos >= rx_len) rx_state = 7;
+break;
+case 7:
+rx_crc = b;
+rx_state = 8;
+break;
+case 8:
+rx_crc |= ((uint16_t)b << 8);
+if (rx_crc == calc_crc) {
+handle_command(rx_cmd, rx_buf, rx_len);
+}
+rx_state = 0;
+break;
+}
+}
+if (esp_connected) {
+KEY_Code_t key = KEYBOARD_Poll();
+bool ptt = !GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT);
+if (key != last_key || ptt != last_ptt) {
 last_key = key;
 last_ptt = ptt;
 uint8_t evt[] = {(uint8_t)key, ptt ? 1 : 0};
@@ -304,13 +419,17 @@ esp_connected = false;
 BK4819_TurnsOffTones_TurnsOnRX();
 BK4819_SetupPowerAmplifier(0, 0);
 dot_step = 1;
-render_boot_screen(dot_step);
+play_typing_intro();
+render_boot_screen(dot_step, false);
 }
 } else {
 if (++anim_timer > 90000) {
 anim_timer = 0;
 dot_step = (dot_step % 3) + 1;
-render_boot_screen(dot_step);
+glitch_counter++;
+// Каждые 4 тика проскакивает матричный глитч на 1 такт, затем экран снова чистый
+bool do_glitch = (glitch_counter % 4 == 0);
+render_boot_screen(dot_step, do_glitch);
 }
 }
 }

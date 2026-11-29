@@ -44,42 +44,39 @@ static uint16_t calc_crc = 0;
 static bool esp_connected = false;
 static uint32_t idle_ticks = 0;
 
-// Компактный шрифт 5x7 (13 символов * 5 байт = 65 байт, без двумерных массивов)
-static const uint8_t font_data[] = {
-    0x3E, 0x41, 0x49, 0x51, 0x3E, // 0: Q
-    0x3C, 0x40, 0x40, 0x20, 0x7C, // 1: u
-    0x20, 0x54, 0x54, 0x54, 0x78, // 2: a
-    0x7C, 0x08, 0x04, 0x04, 0x08, // 3: r
-    0x38, 0x54, 0x54, 0x54, 0x18, // 4: e
-    0x00, 0x60, 0x60, 0x00, 0x00, // 5: .
-    0x00, 0x41, 0x7F, 0x41, 0x00, // 6: I
-    0x7F, 0x04, 0x08, 0x10, 0x7F, // 7: N
-    0x7E, 0x11, 0x11, 0x11, 0x7E, // 8: A
-    0x3E, 0x41, 0x41, 0x41, 0x22, // 9: C
-    0x01, 0x01, 0x7F, 0x01, 0x01, // 10: T
-    0x1F, 0x20, 0x40, 0x20, 0x1F, // 11: V
-    0x7F, 0x49, 0x49, 0x49, 0x41  // 12: E
+// Сверхчеткий консольный микрошрифт 3x5 пикселей (по 3 байта на символ)
+static const uint8_t micro_font[] = {
+    0x1F, 0x02, 0x1F, // 0: М
+    0x0E, 0x11, 0x0E, // 1: О
+    0x0E, 0x11, 0x11, // 2: С
+    0x01, 0x1F, 0x01, // 3: Т
+    0x0E, 0x15, 0x1E, // 4: Q
+    0x0F, 0x10, 0x0F, // 5: U
+    0x1E, 0x05, 0x1E, // 6: A
+    0x1F, 0x05, 0x1A, // 7: R
+    0x1F, 0x15, 0x11, // 8: E
+    0x00, 0x0A, 0x00, // 9: :
+    0x1B, 0x04, 0x1B, // 10: Ж
+    0x1F, 0x04, 0x1F, // 11: И
+    0x1C, 0x17, 0x1C, // 12: Д
+    0x1E, 0x05, 0x1E, // 13: А
+    0x1F, 0x04, 0x1F, // 14: Н
+    0x1F, 0x15, 0x11, // 15: Е
+    0x1F, 0x04, 0x1B, // 16: К
+    0x1F, 0x15, 0x0A, // 17: В
+    0x00, 0x10, 0x00, // 18: .
+    0x00, 0x00, 0x00  // 19: ПРОБЕЛ
 };
 
-static void draw_glyph(uint8_t page, uint8_t x, uint8_t glyph_idx, uint8_t scale) {
+static void draw_micro_text(uint8_t page, uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y) {
     uint8_t *fb = (uint8_t *)gFrameBuffer;
-    for (uint8_t col = 0; col < 5; col++) {
-        uint8_t bits = *(font_data + glyph_idx * 5 + col);
-        for (uint8_t s = 0; s < scale; s++) {
-            uint8_t px = x + col * scale + s;
-            if (px >= 128) return;
-            if (scale == 1) {
-                *(fb + page * 128 + px) = bits;
-            } else {
-                uint8_t top = 0, bot = 0;
-                for (uint8_t b = 0; b < 4; b++) {
-                    if (bits & (1 << b)) top |= (0x03 << (b * 2));
-                }
-                for (uint8_t b = 4; b < 8; b++) {
-                    if (bits & (1 << b)) bot |= (0x03 << ((b - 4) * 2));
-                }
-                if (page < 8) *(fb + page * 128 + px) = top;
-                if (page + 1 < 8) *(fb + (page + 1) * 128 + px) = bot;
+    for (uint8_t i = 0; i < len; i++) {
+        uint8_t ch = *(str + i);
+        if (ch > 19) ch = 19;
+        for (uint8_t col = 0; col < 3; col++) {
+            uint8_t px = x + i * 4 + col;
+            if (px < 128 && page < 8) {
+                *(fb + page * 128 + px) = (*(micro_font + ch * 3 + col)) << shift_y;
             }
         }
     }
@@ -88,20 +85,20 @@ static void draw_glyph(uint8_t page, uint8_t x, uint8_t glyph_idx, uint8_t scale
 static void render_boot_screen(uint8_t dots) {
     memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
 
-    const uint8_t word_quare[] = {0, 1, 2, 3, 4};
-    uint8_t start_x = 20;
-    for (uint8_t i = 0; i < 5; i++) {
-        draw_glyph(3, start_x + i * 12, *(word_quare + i), 2);
-    }
+    // По центру экрана: "МОСТ QUARE: ОЖИДАНИЕ"
+    const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 9, 19, 1, 10, 11, 12, 13, 14, 11, 15};
+    uint8_t start_x = 18;
+    draw_micro_text(3, start_x, txt_wait, 20, 1);
+
+    // Точки ожидания: . .. ...
     for (uint8_t d = 0; d < dots; d++) {
-        draw_glyph(3, start_x + 62 + d * 8, 5, 2);
+        uint8_t dot_ch = 18;
+        draw_micro_text(3, start_x + 80 + d * 3, &dot_ch, 1, 1);
     }
 
-    const uint8_t word_inactive[] = {6, 7, 8, 9, 10, 6, 11, 12};
-    uint8_t inact_x = 78;
-    for (uint8_t i = 0; i < 8; i++) {
-        draw_glyph(7, inact_x + i * 6, *(word_inactive + i), 1);
-    }
+    // В правом нижнем углу: "НЕАКТИВНО"
+    const uint8_t txt_inact[] = {14, 15, 13, 16, 3, 11, 17, 14, 1};
+    draw_micro_text(7, 91, txt_inact, 9, 3);
 
     ST7565_BlitFullScreen();
 }
@@ -286,16 +283,17 @@ void ESP_Bridge_Run(void) {
                 case 8:
                     rx_crc |= ((uint16_t)b << 8);
                     if (rx_crc == calc_crc) {
-handle_command(rx_cmd, rx_buf, rx_len);
-}
-rx_state = 0;
-break;
-}
-}
-if (esp_connected) {
-KEY_Code_t key = KEYBOARD_Poll();
-bool ptt = !GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT);
-if (key != last_key || ptt != last_ptt) {
+                        handle_command(rx_cmd, rx_buf, rx_len);
+                    }
+                    rx_state = 0;
+                    break;
+            }
+        }
+
+        if (esp_connected) {
+            KEY_Code_t key = KEYBOARD_Poll();
+            bool ptt = !GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT);
+            if (key != last_key || ptt != last_ptt) {
 last_key = key;
 last_ptt = ptt;
 uint8_t evt[] = {(uint8_t)key, ptt ? 1 : 0};

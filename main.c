@@ -1,6 +1,5 @@
 #include <stdint.h>
 #include <string.h>
-#include "audio.h"
 #include "board.h"
 #include "misc.h"
 #include "esp_bridge.h"

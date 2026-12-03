@@ -38,10 +38,12 @@ void Main(void)
 		| SYSCON_DEV_CLK_GATE_PWM_PLUS0_BITS_ENABLE;
 
 	memset(&gEeprom, 0, sizeof(gEeprom));
+	gEeprom.BACKLIGHT_TIME = 7;
 	gEeprom.BACKLIGHT_MAX = 10;
 
 	SYSTICK_Init();
 	BOARD_Init();
+	BACKLIGHT_InitHardware();
 	BACKLIGHT_TurnOn();
 	UART_Init();
 	BK4819_Init();

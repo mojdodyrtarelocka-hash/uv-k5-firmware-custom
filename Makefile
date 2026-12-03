@@ -31,7 +31,6 @@ OBJS += driver/system.o
 OBJS += driver/systick.o
 OBJS += driver/uart.o
 
-OBJS += audio.o
 OBJS += board.o
 OBJS += misc.o
 OBJS += version.o

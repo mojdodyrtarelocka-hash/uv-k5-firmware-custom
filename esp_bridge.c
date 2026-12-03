@@ -116,23 +116,31 @@ static void start_tx_hw(void) {
 	uint16_t reg71 = BK4819_ReadRegister(0x71);
 	uint16_t reg72 = BK4819_ReadRegister(0x72);
 	bridge_audio_off();
+	BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, false);
 	BK4819_SetFrequency(current_freq);
 	BK4819_PrepareTransmit();
-	SYSTEM_DelayMs(8);
+	SYSTEM_DelayMs(10);
+	BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+	BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
+	SYSTEM_DelayMs(5);
 	BK4819_SetupPowerAmplifier(tx_pa_bias, current_freq);
-	SYSTEM_DelayMs(8);
+	SYSTEM_DelayMs(10);
 	BK4819_ExitTxMute();
 	if (reg70 & 0x8000) {
 		BK4819_WriteRegister(0x71, reg71);
 		BK4819_WriteRegister(0x72, reg72);
 		BK4819_WriteRegister(0x70, reg70);
+	} else {
+		BK4819_ExitSubAu();
 	}
 }
 
 static void stop_tx_hw(void) {
 	BK4819_SetupPowerAmplifier(0, 0);
+	BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, false);
 	BK4819_TurnsOffTones_TurnsOnRX();
 	BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+	BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
 	BK4819_RX_TurnOn();
 }
 
@@ -323,22 +331,18 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 
 	uint8_t b0 = (len > 0) ? read_byte(payload, 0) : 0;
 	uint8_t b1 = (len > 1) ? read_byte(payload, 1) : 0;
-	uint8_t b2 = (len > 2) ? read_byte(payload, 2) : 0;
-	uint8_t b3 = (len > 3) ? read_byte(payload, 3) : 0;
-
-	switch (cmd) {
-		case CMD_PING: {
-			uint8_t pong[] = {0x42, 0x03};
-			send_packet(CMD_PING, pong, 2);
-			break;
-		}
-		case CMD_SCREEN_FULL: {
-			if (len == 1024) {
-				memcpy(gStatusLine, payload, 128);
-				memmove(gFrameBuffer, payload + 128, 896);
-				memcpy(gStatusLine, payload, 128);
-				memmove(gFrameBuffer, payload + 128, 896);
-
+uint8_t b2 = (len > 2) ? read_byte(payload, 2) : 0;
+uint8_t b3 = (len > 3) ? read_byte(payload, 3) : 0;
+switch (cmd) {
+case CMD_PING: {
+uint8_t pong[] = {0x42, 0x04};
+send_packet(CMD_PING, pong, 2);
+break;
+}
+case CMD_SCREEN_FULL: {
+if (len == 1024) {
+memcpy(gStatusLine, payload, 128);
+memmove(gFrameBuffer, payload + 128, 896);
 ST7565_BlitStatusLine();
 ST7565_BlitFullScreen();
 }
@@ -362,6 +366,7 @@ if (len == 4) {
 current_freq = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
 BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
 BK4819_RX_TurnOn();
 }
 break;

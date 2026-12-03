@@ -11,7 +11,11 @@
 #include "driver/system.h"
 #include "driver/systick.h"
 #include "driver/uart.h"
-#include "helper/battery.h"
+
+uint16_t gBatteryVoltages[4];
+uint16_t gBatteryCurrentVoltage;
+uint16_t gBatteryCurrent;
+uint16_t gBatteryVoltageAverage;
 
 void _putchar(__attribute__((unused)) char c)
 {
@@ -36,9 +40,8 @@ void Main(void)
 	UART_Init();
 	BK4819_Init();
 
-	for (unsigned int i = 0; i < ARRAY_SIZE(gBatteryVoltages); i++)
-		BOARD_ADC_GetBatteryInfo(&gBatteryVoltages[i], &gBatteryCurrent);
-	BATTERY_GetReadings(false);
+	BOARD_ADC_GetBatteryInfo(&gBatteryCurrentVoltage, &gBatteryCurrent);
+	gBatteryVoltageAverage = gBatteryCurrentVoltage;
 
 	ESP_Bridge_Run();
 

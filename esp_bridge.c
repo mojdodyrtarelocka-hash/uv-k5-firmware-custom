@@ -99,6 +99,12 @@ static void bridge_audio_off(void) {
 	GPIO_ClearBit(&GPIOA->DATA, GPIOA_PIN_VOICE_0);
 }
 
+static void bridge_set_contrast(uint8_t c) {
+	if (c > 63) c = 63;
+	ST7565_WriteByte(0x81);
+	ST7565_WriteByte(c);
+}
+
 static void bridge_play_beep(uint16_t freq) {
 	BK4819_EnterTxMute();
 	BK4819_SetAF(BK4819_AF_BEEP);
@@ -336,10 +342,10 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 				ST7565_BlitFullScreen();
 			}
 			break;
-		}
-		case CMD_SCREEN_LINE: {
-			if (len == 129 && b0 < 8) {
-				if (b0 == 0) {
+}
+case CMD_SCREEN_LINE: {
+if (len == 129 && b0 < 8) {
+if (b0 == 0) {
 memcpy(gStatusLine, payload + 1, 128);
 ST7565_BlitStatusLine();
 } else {
@@ -454,10 +460,10 @@ BACKLIGHT_TurnOn();
 }
 break;
 }
-		case CMD_SET_CONTRAST: {
-			if (len >= 1) bridge_set_contrast(b0);
-			break;
-		}
+case CMD_SET_CONTRAST: {
+if (len >= 1) bridge_set_contrast(b0);
+break;
+}
 case CMD_SWEEP: {
 if (len >= 9) {
 uint32_t f_start = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
@@ -573,7 +579,7 @@ uint8_t glitch_counter = 0;
 uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
 set_uart_baud_idx(0);
 stop_tx_hw();
-	bridge_set_contrast(32);
+bridge_set_contrast(32);
 BACKLIGHT_SetBrightness(bl_level);
 BACKLIGHT_TurnOn();
 play_typing_intro();

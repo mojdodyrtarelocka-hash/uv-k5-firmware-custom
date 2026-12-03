@@ -349,7 +349,7 @@ break;
 }
 case CMD_GET_TELEMETRY: {
 uint16_t rssi = BK4819_GetRSSI();
-uint8_t noise = BK4819_GetExNoiseIndicator();
+uint8_t noise = BK4819_GetExNoiceIndicator();
 uint8_t glitch = BK4819_GetGlitchIndicator();
 uint8_t key = (uint8_t)KEYBOARD_Poll();
 uint8_t ptt = GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? 1 : 0;
@@ -369,7 +369,6 @@ uint16_t dur  = (uint16_t)b2 | ((uint16_t)b3 << 8);
 bridge_play_beep(freq);
 SYSTEM_DelayMs(dur);
 bridge_audio_off();
-BK4819_SetAF(BK4819_AF_OPEN);
 BK4819_TurnsOffTones_TurnsOnRX();
 }
 break;

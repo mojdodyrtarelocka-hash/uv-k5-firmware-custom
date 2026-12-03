@@ -10,7 +10,6 @@
 #include "bsp/dp32g030/dma.h"
 #include "bsp/dp32g030/uart.h"
 #include "misc.h"
-#include "audio.h"
 #include "board.h"
 #include "helper/battery.h"
 #include <string.h>
@@ -66,6 +65,22 @@ static void set_uart_baud_idx(uint8_t idx) {
 
 	current_baud_idx = idx;
 	UART1->BAUD = 48000000 / baud;
+}
+
+static void bridge_audio_on(void) {
+	GPIO_SetBit(&GPIOA->DATA, GPIOA_PIN_VOICE_0);
+}
+
+static void bridge_audio_off(void) {
+	GPIO_ClearBit(&GPIOA->DATA, GPIOA_PIN_VOICE_0);
+}
+
+static void bridge_play_beep(uint16_t freq) {
+	BK4819_EnterTxMute();
+	BK4819_SetAF(BK4819_AF_BEEP);
+	BK4819_WriteRegister(0x71, (uint16_t)(freq * 10.3244f));
+	BK4819_WriteRegister(0x70, 0x8060);
+	bridge_audio_on();
 }
 
 static const uint8_t micro_font[] = {
@@ -301,7 +316,7 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 				if (b0 & 0x01) BACKLIGHT_TurnOn(); else BACKLIGHT_TurnOff();
 				if (b0 & 0x02) GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
 				else GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
-				if (b0 & 0x04) AUDIO_AudioPathOn(); else AUDIO_AudioPathOff();
+				if (b0 & 0x04) bridge_audio_on(); else bridge_audio_off();
 			}
 			break;
 		}
@@ -311,7 +326,7 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 					uint16_t reg70 = BK4819_ReadRegister(0x70);
 					uint16_t reg71 = BK4819_ReadRegister(0x71);
 					uint16_t reg72 = BK4819_ReadRegister(0x72);
-					AUDIO_AudioPathOff();
+					bridge_audio_off();
 					BK4819_SetFrequency(current_freq);
 					BK4819_PrepareTransmit();
 					SYSTEM_DelayMs(10);
@@ -326,19 +341,18 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 				} else {
 					BK4819_SetupPowerAmplifier(0, 0);
 					BK4819_TurnsOffTones_TurnsOnRX();
-					BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-					BK4819_RX_TurnOn();
-                    
-				}
-			}
-			break;
-		}
-		case CMD_GET_TELEMETRY: {
-			uint16_t rssi = BK4819_GetRSSI();
-			uint8_t noise = BK4819_GetExNoiseIndicator();
-			uint8_t glitch = BK4819_GetGlitchIndicator();
-			uint8_t key = (uint8_t)KEYBOARD_Poll();
-			uint8_t ptt = GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? 1 : 0;
+BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+BK4819_RX_TurnOn();
+}
+}
+break;
+}
+case CMD_GET_TELEMETRY: {
+uint16_t rssi = BK4819_GetRSSI();
+uint8_t noise = BK4819_GetExNoiseIndicator();
+uint8_t glitch = BK4819_GetGlitchIndicator();
+uint8_t key = (uint8_t)KEYBOARD_Poll();
+uint8_t ptt = GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? 1 : 0;
 uint16_t vbat = gBatteryVoltageAverage;
 uint8_t resp[] = {
 (uint8_t)(rssi & 0xFF), (uint8_t)(rssi >> 8),
@@ -352,8 +366,10 @@ case CMD_BEEP: {
 if (len == 4) {
 uint16_t freq = (uint16_t)b0 | ((uint16_t)b1 << 8);
 uint16_t dur  = (uint16_t)b2 | ((uint16_t)b3 << 8);
-AUDIO_PlayBeep(freq);
+bridge_play_beep(freq);
 SYSTEM_DelayMs(dur);
+bridge_audio_off();
+BK4819_SetAF(BK4819_AF_OPEN);
 BK4819_TurnsOffTones_TurnsOnRX();
 }
 break;

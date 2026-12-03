@@ -454,13 +454,10 @@ BACKLIGHT_TurnOn();
 }
 break;
 }
-case CMD_SET_CONTRAST: {
-if (len >= 1) {
-uint8_t c = (b0 > 63) ? 63 : b0;
-ST7565_SetContrast(c);
-}
-break;
-}
+		case CMD_SET_CONTRAST: {
+			if (len >= 1) bridge_set_contrast(b0);
+			break;
+		}
 case CMD_SWEEP: {
 if (len >= 9) {
 uint32_t f_start = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
@@ -576,7 +573,7 @@ uint8_t glitch_counter = 0;
 uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
 set_uart_baud_idx(0);
 stop_tx_hw();
-ST7565_SetContrast(32);
+	bridge_set_contrast(32);
 BACKLIGHT_SetBrightness(bl_level);
 BACKLIGHT_TurnOn();
 play_typing_intro();

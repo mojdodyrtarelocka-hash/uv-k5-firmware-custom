@@ -95,13 +95,13 @@ static const uint8_t micro_font[] = {
 	0x1F, 0x15, 0x11, // 8: E
 	0x00, 0x0A, 0x00, // 9: :
 	0x1B, 0x04, 0x1B, // 10: Ж
-	0x1F, 0x04, 0x1F, // 11: И
+	0x1F, 0x08, 0x1F, // 11: И
 	0x1C, 0x17, 0x1C, // 12: Д
 	0x1E, 0x05, 0x1E, // 13: А
 	0x1F, 0x04, 0x1F, // 14: Н
 	0x1F, 0x15, 0x11, // 15: Е
 	0x1F, 0x04, 0x1B, // 16: К
-	0x1C, 0x15, 0x1C, // 17: В
+	0x1F, 0x15, 0x0A, // 17: В
 	0x00, 0x10, 0x00, // 18: .
 	0x00, 0x00, 0x00, // 19: ПРОБЕЛ
 	0x18, 0x04, 0x03, // 20: /
@@ -207,11 +207,11 @@ static void render_boot_screen(uint8_t dots, uint8_t glitch_stage) {
 
 	const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 19, 1, 10, 11, 12, 13, 14, 11, 15};
 	uint8_t top_x = (glitch_stage > 0) ? (1 + (fast_rand() & 0x01)) : 1;
-	draw_status_glitchable(top_x, txt_wait, 20, 1, glitch_stage);
+	draw_status_glitchable(top_x, txt_wait, 19, 1, glitch_stage);
 
 	for (uint8_t d = 0; d < dots; d++) {
 		uint8_t dot_ch = 18;
-		draw_status_glitchable(top_x + 80 + d * 3, &dot_ch, 1, 1, 0);
+		draw_status_glitchable(top_x + 76 + d * 3, &dot_ch, 1, 1, 0);
 	}
 
 	const uint8_t txt_inact[] = {14, 15, 13, 16, 3, 11, 17, 14, 1};

@@ -42,6 +42,7 @@ void Main(void)
 
 	SYSTICK_Init();
 	BOARD_Init();
+	BACKLIGHT_Init();
 	UART_Init();
 	BK4819_Init();
 

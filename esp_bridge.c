@@ -338,7 +338,7 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 				memmove(gFrameBuffer, payload + 128, 896);
 				memcpy(gStatusLine, payload, 128);
 				memmove(gFrameBuffer, payload + 128, 896);
-Используйте код с осторожностью.
+
 ST7565_BlitStatusLine();
 ST7565_BlitFullScreen();
 }

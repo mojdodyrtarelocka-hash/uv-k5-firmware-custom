@@ -2,6 +2,7 @@
 #include <string.h>
 #include "board.h"
 #include "misc.h"
+#include "settings.h"
 #include "esp_bridge.h"
 #include "bsp/dp32g030/gpio.h"
 #include "bsp/dp32g030/syscon.h"
@@ -12,6 +13,7 @@
 #include "driver/systick.h"
 #include "driver/uart.h"
 
+EEPROM_Config_t gEeprom;
 uint16_t gBatteryVoltages[4];
 uint16_t gBatteryCurrentVoltage;
 uint16_t gBatteryCurrent;
@@ -34,6 +36,9 @@ void Main(void)
 		| SYSCON_DEV_CLK_GATE_CRC_BITS_ENABLE
 		| SYSCON_DEV_CLK_GATE_AES_BITS_ENABLE
 		| SYSCON_DEV_CLK_GATE_PWM_PLUS0_BITS_ENABLE;
+
+	memset(&gEeprom, 0, sizeof(gEeprom));
+	gEeprom.BACKLIGHT_MAX = 10;
 
 	SYSTICK_Init();
 	BOARD_Init();

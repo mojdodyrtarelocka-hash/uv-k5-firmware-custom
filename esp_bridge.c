@@ -32,6 +32,8 @@ enum {
 	CMD_SET_BAUD      = 0x0B,
 	CMD_SET_TX_POWER  = 0x0C,
 	CMD_SET_AUDIO_CFG = 0x0D,
+	CMD_SET_BACKLIGHT = 0x0E,
+	CMD_SET_CONTRAST  = 0x0F,
 	CMD_SWEEP         = 0x10,
 	CMD_CC_START      = 0x11,
 	CMD_PLAY_SEQ      = 0x12,
@@ -58,6 +60,7 @@ static uint32_t current_freq = 43392000;
 static uint8_t tx_pa_bias = 0x60;
 static uint8_t current_baud_idx = 0;
 static uint32_t baud_guard_ticks = 0;
+static uint8_t bl_level = 10;
 
 static bool mic_stream_en = false;
 static uint8_t mic_buf[64];
@@ -321,7 +324,7 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 
 	switch (cmd) {
 		case CMD_PING: {
-			uint8_t pong[] = {0x42, 0x02};
+			uint8_t pong[] = {0x42, 0x03};
 			send_packet(CMD_PING, pong, 2);
 			break;
 		}
@@ -337,8 +340,8 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 		case CMD_SCREEN_LINE: {
 			if (len == 129 && b0 < 8) {
 				if (b0 == 0) {
-					memcpy(gStatusLine, payload + 1, 128);
-					ST7565_BlitStatusLine();
+memcpy(gStatusLine, payload + 1, 128);
+ST7565_BlitStatusLine();
 } else {
 uint8_t *fb = (uint8_t *)gFrameBuffer;
 memmove(fb + (b0 - 1) * 128, payload + 1, 128);
@@ -373,7 +376,8 @@ break;
 }
 case CMD_SET_GPIO: {
 if (len == 1) {
-if (b0 & 0x01) BACKLIGHT_TurnOn(); else BACKLIGHT_TurnOff();
+if (b0 & 0x01) { BACKLIGHT_SetBrightness(bl_level ? bl_level : 10); BACKLIGHT_TurnOn(); }
+else BACKLIGHT_TurnOff();
 if (b0 & 0x02) GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
 else GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
 if (b0 & 0x04) bridge_audio_on(); else bridge_audio_off();
@@ -435,6 +439,25 @@ uint16_t r7d = BK4819_ReadRegister(0x7D) & 0xFFE0;
 BK4819_WriteRegister(0x7D, r7d | (b0 & 0x1F));
 if (b1) BK4819_SetAF(BK4819_AF_FM);
 else BK4819_SetAF(BK4819_AF_MUTE);
+}
+break;
+}
+case CMD_SET_BACKLIGHT: {
+if (len >= 1) {
+bl_level = (b0 > 10) ? 10 : b0;
+if (bl_level == 0) {
+BACKLIGHT_TurnOff();
+} else {
+BACKLIGHT_SetBrightness(bl_level);
+BACKLIGHT_TurnOn();
+}
+}
+break;
+}
+case CMD_SET_CONTRAST: {
+if (len >= 1) {
+uint8_t c = (b0 > 63) ? 63 : b0;
+ST7565_SetContrast(c);
 }
 break;
 }
@@ -553,6 +576,8 @@ uint8_t glitch_counter = 0;
 uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
 set_uart_baud_idx(0);
 stop_tx_hw();
+ST7565_SetContrast(32);
+BACKLIGHT_SetBrightness(bl_level);
 BACKLIGHT_TurnOn();
 play_typing_intro();
 render_boot_screen(dot_step, 0);

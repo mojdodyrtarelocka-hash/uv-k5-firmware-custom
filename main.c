@@ -42,7 +42,8 @@ void Main(void)
 
 	SYSTICK_Init();
 	BOARD_Init();
-	BACKLIGHT_Init();
+	BACKLIGHT_SetBrightness(10);
+	BACKLIGHT_TurnOn();
 	UART_Init();
 	BK4819_Init();
 

@@ -11,6 +11,7 @@
 #include "bsp/dp32g030/uart.h"
 #include "misc.h"
 #include "board.h"
+#include "settings.h"
 #include "helper/battery.h"
 #include <string.h>
 
@@ -32,6 +33,7 @@ enum {
 	CMD_SET_BAUD      = 0x0B,
 	CMD_SET_TX_POWER  = 0x0C,
 	CMD_SET_AUDIO_CFG = 0x0D,
+	CMD_SET_BACKLIGHT = 0x0E,
 	CMD_SET_CONTRAST  = 0x0F,
 	CMD_SWEEP         = 0x10,
 	CMD_CC_START      = 0x11,
@@ -330,12 +332,12 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 	baud_guard_ticks = 0;
 
 	uint8_t b0 = (len > 0) ? read_byte(payload, 0) : 0;
-	uint8_t b1 = (len > 1) ? read_byte(payload, 1) : 0;
+uint8_t b1 = (len > 1) ? read_byte(payload, 1) : 0;
 uint8_t b2 = (len > 2) ? read_byte(payload, 2) : 0;
 uint8_t b3 = (len > 3) ? read_byte(payload, 3) : 0;
 switch (cmd) {
 case CMD_PING: {
-uint8_t pong[] = {0x42, 0x04};
+uint8_t pong[] = {0x42, 0x05};
 send_packet(CMD_PING, pong, 2);
 break;
 }
@@ -450,6 +452,19 @@ uint16_t r7d = BK4819_ReadRegister(0x7D) & 0xFFE0;
 BK4819_WriteRegister(0x7D, r7d | (b0 & 0x1F));
 if (b1) BK4819_SetAF(BK4819_AF_FM);
 else BK4819_SetAF(BK4819_AF_MUTE);
+}
+break;
+}
+case CMD_SET_BACKLIGHT: {
+if (len >= 1) {
+uint8_t lvl = (b0 > 10) ? 10 : b0;
+if (lvl == 0) {
+BACKLIGHT_TurnOff();
+} else {
+gEeprom.BACKLIGHT_MAX = lvl;
+BACKLIGHT_TurnOn();
+BACKLIGHT_SetBrightness(lvl);
+}
 }
 break;
 }

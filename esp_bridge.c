@@ -30,8 +30,16 @@ enum {
 	CMD_GET_TELEMETRY = 0x09,
 	CMD_BEEP          = 0x0A,
 	CMD_SET_BAUD      = 0x0B,
+	CMD_SET_TX_POWER  = 0x0C,
+	CMD_SET_AUDIO_CFG = 0x0D,
 	CMD_SWEEP         = 0x10,
-	EVT_KEY_CHANGE    = 0x81
+	CMD_CC_START      = 0x11,
+	CMD_PLAY_SEQ      = 0x12,
+	CMD_MIC_STREAM    = 0x13,
+	CMD_TONE_OUT      = 0x14,
+	EVT_KEY_CHANGE    = 0x81,
+	EVT_MIC_AUDIO     = 0x82,
+	EVT_CC_FOUND      = 0x83
 };
 
 static uint8_t * const rx_buf = (uint8_t *)gFrameBuffer;
@@ -45,9 +53,22 @@ static uint16_t calc_crc = 0;
 static bool esp_connected = false;
 static uint32_t idle_ticks = 0;
 static uint32_t rng_state = 0x1337C0DE;
+
 static uint32_t current_freq = 43392000;
+static uint8_t tx_pa_bias = 0x60;
 static uint8_t current_baud_idx = 0;
 static uint32_t baud_guard_ticks = 0;
+
+static bool mic_stream_en = false;
+static uint8_t mic_buf[64];
+static uint8_t mic_pos = 0;
+
+static bool cc_active = false;
+static uint32_t cc_start_f = 43307500;
+static uint32_t cc_step_f = 2500;
+static uint8_t cc_steps = 40;
+static uint8_t cc_idx = 0;
+static uint16_t cc_thresh = 110;
 
 static uint32_t fast_rand(void) {
 	rng_state ^= rng_state << 13;
@@ -81,6 +102,31 @@ static void bridge_play_beep(uint16_t freq) {
 	BK4819_WriteRegister(0x71, (uint16_t)(freq * 10.3244f));
 	BK4819_WriteRegister(0x70, 0x8060);
 	bridge_audio_on();
+}
+
+static void start_tx_hw(void) {
+	uint16_t reg70 = BK4819_ReadRegister(0x70);
+	uint16_t reg71 = BK4819_ReadRegister(0x71);
+	uint16_t reg72 = BK4819_ReadRegister(0x72);
+	bridge_audio_off();
+	BK4819_SetFrequency(current_freq);
+	BK4819_PrepareTransmit();
+	SYSTEM_DelayMs(8);
+	BK4819_SetupPowerAmplifier(tx_pa_bias, current_freq);
+	SYSTEM_DelayMs(8);
+	BK4819_ExitTxMute();
+	if (reg70 & 0x8000) {
+		BK4819_WriteRegister(0x71, reg71);
+		BK4819_WriteRegister(0x72, reg72);
+		BK4819_WriteRegister(0x70, reg70);
+	}
+}
+
+static void stop_tx_hw(void) {
+	BK4819_SetupPowerAmplifier(0, 0);
+	BK4819_TurnsOffTones_TurnsOnRX();
+	BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+	BK4819_RX_TurnOn();
 }
 
 static const uint8_t micro_font[] = {
@@ -243,6 +289,20 @@ static void send_packet(uint8_t cmd, const uint8_t *data, uint16_t len) {
 	UART_Send(tail, 2);
 }
 
+static void play_dtmf_char(char c) {
+	static const uint16_t d_low[4]  = {697, 770, 852, 941};
+	static const uint16_t d_high[4] = {1209, 1336, 1477, 1633};
+	uint8_t r = 3, col = 1;
+	if (c >= '1' && c <= '9') { r = (c - '1') / 3; col = (c - '1') % 3; }
+	else if (c == '*') { r = 3; col = 0; }
+	else if (c == '0') { r = 3; col = 1; }
+	else if (c == '#') { r = 3; col = 2; }
+	else if (c >= 'A' && c <= 'D') { r = c - 'A'; col = 3; }
+	BK4819_WriteRegister(0x71, (uint16_t)(d_low[r] * 10.3244f));
+	BK4819_WriteRegister(0x72, (uint16_t)(d_high[col] * 10.3244f));
+	BK4819_WriteRegister(0x70, 0x8060);
+}
+
 static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 	if (!esp_connected) {
 		esp_connected = true;
@@ -261,7 +321,7 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 
 	switch (cmd) {
 		case CMD_PING: {
-			uint8_t pong[] = {0x42, 0x01};
+			uint8_t pong[] = {0x42, 0x02};
 			send_packet(CMD_PING, pong, 2);
 			break;
 		}
@@ -279,71 +339,51 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
 				if (b0 == 0) {
 					memcpy(gStatusLine, payload + 1, 128);
 					ST7565_BlitStatusLine();
-				} else {
-					uint8_t *fb = (uint8_t *)gFrameBuffer;
-					memmove(fb + (b0 - 1) * 128, payload + 1, 128);
-					ST7565_BlitLine(b0 - 1);
-				}
-			}
-			break;
-		}
-		case CMD_SET_FREQ: {
-			if (len == 4) {
-				current_freq = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
-				BK4819_SetFrequency(current_freq);
-				BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-				BK4819_RX_TurnOn();
-			}
-			break;
-		}
-		case CMD_WRITE_REG: {
-			if (len == 3) {
-				uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
-				BK4819_WriteRegister(b0, val);
-			}
-			break;
-		}
-		case CMD_READ_REG: {
-			if (len == 1) {
-				uint16_t val = BK4819_ReadRegister(b0);
-				uint8_t resp[] = {b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
-				send_packet(CMD_READ_REG, resp, 3);
-			}
-			break;
-		}
-		case CMD_SET_GPIO: {
-			if (len == 1) {
-				if (b0 & 0x01) BACKLIGHT_TurnOn(); else BACKLIGHT_TurnOff();
-				if (b0 & 0x02) GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
-				else GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
-				if (b0 & 0x04) bridge_audio_on(); else bridge_audio_off();
-			}
-			break;
-		}
-		case CMD_SET_PTT: {
-			if (len == 2 && b1 == 0x5A) {
-				if (b0 == 1) {
-					uint16_t reg70 = BK4819_ReadRegister(0x70);
-					uint16_t reg71 = BK4819_ReadRegister(0x71);
-					uint16_t reg72 = BK4819_ReadRegister(0x72);
-					bridge_audio_off();
-					BK4819_SetFrequency(current_freq);
-					BK4819_PrepareTransmit();
-					SYSTEM_DelayMs(10);
-					BK4819_SetupPowerAmplifier(0x60, current_freq);
-					SYSTEM_DelayMs(10);
-					BK4819_ExitTxMute();
-					if (reg70 & 0x8000) {
-						BK4819_WriteRegister(0x71, reg71);
-						BK4819_WriteRegister(0x72, reg72);
-						BK4819_WriteRegister(0x70, reg70);
-					}
-				} else {
-					BK4819_SetupPowerAmplifier(0, 0);
-					BK4819_TurnsOffTones_TurnsOnRX();
+} else {
+uint8_t *fb = (uint8_t *)gFrameBuffer;
+memmove(fb + (b0 - 1) * 128, payload + 1, 128);
+ST7565_BlitLine(b0 - 1);
+}
+}
+break;
+}
+case CMD_SET_FREQ: {
+if (len == 4) {
+current_freq = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
 BK4819_RX_TurnOn();
 }
+break;
+}
+case CMD_WRITE_REG: {
+if (len == 3) {
+uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
+BK4819_WriteRegister(b0, val);
+}
+break;
+}
+case CMD_READ_REG: {
+if (len == 1) {
+uint16_t val = BK4819_ReadRegister(b0);
+uint8_t resp[] = {b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
+send_packet(CMD_READ_REG, resp, 3);
+}
+break;
+}
+case CMD_SET_GPIO: {
+if (len == 1) {
+if (b0 & 0x01) BACKLIGHT_TurnOn(); else BACKLIGHT_TurnOff();
+if (b0 & 0x02) GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
+else GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
+if (b0 & 0x04) bridge_audio_on(); else bridge_audio_off();
+}
+break;
+}
+case CMD_SET_PTT: {
+if (len == 2 && b1 == 0x5A) {
+if (b0 == 1) start_tx_hw();
+else stop_tx_hw();
 }
 break;
 }
@@ -383,6 +423,21 @@ baud_guard_ticks = 0;
 }
 break;
 }
+case CMD_SET_TX_POWER: {
+if (len >= 1) {
+tx_pa_bias = (b0 == 0) ? 0x20 : (b0 == 1) ? 0x45 : 0x68;
+}
+break;
+}
+case CMD_SET_AUDIO_CFG: {
+if (len >= 2) {
+uint16_t r7d = BK4819_ReadRegister(0x7D) & 0xFFE0;
+BK4819_WriteRegister(0x7D, r7d | (b0 & 0x1F));
+if (b1) BK4819_SetAF(BK4819_AF_FM);
+else BK4819_SetAF(BK4819_AF_MUTE);
+}
+break;
+}
 case CMD_SWEEP: {
 if (len >= 9) {
 uint32_t f_start = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
@@ -403,6 +458,86 @@ send_packet(CMD_SWEEP, out, pts);
 }
 break;
 }
+case CMD_CC_START: {
+if (len >= 1) {
+cc_active = (b0 != 0);
+if (cc_active && len >= 11) {
+cc_start_f = (uint32_t)b1 | ((uint32_t)b2 << 8) | ((uint32_t)b3 << 16) | ((uint32_t)read_byte(payload, 4) << 24);
+cc_step_f  = (uint32_t)read_byte(payload, 5) | ((uint32_t)read_byte(payload, 6) << 8)
+| ((uint32_t)read_byte(payload, 7) << 16) | ((uint32_t)read_byte(payload, 8) << 24);
+cc_steps   = read_byte(payload, 9);
+cc_thresh  = read_byte(payload, 10);
+if (!cc_steps) cc_steps = 40;
+cc_idx = 0;
+} else if (!cc_active) {
+BK4819_SetFrequency(current_freq);
+BK4819_RX_TurnOn();
+}
+}
+break;
+}
+case CMD_PLAY_SEQ: {
+if (len >= 3) {
+uint8_t mode = b0;
+uint16_t unit_ms = (uint16_t)b1 | ((uint16_t)b2 << 8);
+if (unit_ms < 20) unit_ms = 20;
+start_tx_hw();
+for (uint16_t i = 3; i < len; i++) {
+char c = (char)read_byte(payload, i);
+if (mode == 0) {
+play_dtmf_char(c);
+SYSTEM_DelayMs(unit_ms);
+BK4819_WriteRegister(0x70, 0);
+SYSTEM_DelayMs(unit_ms >> 1);
+} else {
+if (c == '.') {
+BK4819_WriteRegister(0x71, (uint16_t)(750 * 10.3244f));
+BK4819_WriteRegister(0x70, 0x8060);
+SYSTEM_DelayMs(unit_ms);
+} else if (c == '-') {
+BK4819_WriteRegister(0x71, (uint16_t)(750 * 10.3244f));
+BK4819_WriteRegister(0x70, 0x8060);
+SYSTEM_DelayMs(unit_ms * 3);
+} else {
+SYSTEM_DelayMs(unit_ms * 2);
+}
+BK4819_WriteRegister(0x70, 0);
+SYSTEM_DelayMs(unit_ms);
+}
+}
+stop_tx_hw();
+}
+break;
+}
+case CMD_MIC_STREAM: {
+if (len >= 1) {
+mic_stream_en = (b0 != 0);
+mic_pos = 0;
+if (mic_stream_en) {
+uint16_t r7d = BK4819_ReadRegister(0x7D);
+BK4819_WriteRegister(0x7D, r7d | 0x0010);
+}
+}
+break;
+}
+case CMD_TONE_OUT: {
+if (len >= 3) {
+uint16_t freq = (uint16_t)b0 | ((uint16_t)b1 << 8);
+uint8_t to_air = b2;
+if (freq == 0) {
+BK4819_WriteRegister(0x70, 0);
+if (!to_air) { bridge_audio_off(); BK4819_TurnsOffTones_TurnsOnRX(); }
+} else {
+if (to_air) {
+BK4819_WriteRegister(0x71, (uint16_t)(freq * 10.3244f));
+BK4819_WriteRegister(0x70, 0x8060);
+} else {
+bridge_play_beep(freq);
+}
+}
+}
+break;
+}
 }
 }
 void ESP_Bridge_Run(void) {
@@ -412,14 +547,12 @@ uint16_t read_idx = 0;
 uint8_t dot_step = 1;
 uint32_t anim_timer = 0;
 uint32_t bat_timer = 0;
+uint32_t mic_timer = 0;
+uint32_t cc_timer = 0;
 uint8_t glitch_counter = 0;
 uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
 set_uart_baud_idx(0);
-BK4819_TurnsOffTones_TurnsOnRX();
-BK4819_SetupPowerAmplifier(0, 0);
-BK4819_SetFrequency(current_freq);
-BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-BK4819_RX_TurnOn();
+stop_tx_hw();
 BACKLIGHT_TurnOn();
 play_typing_intro();
 render_boot_screen(dot_step, 0);
@@ -480,6 +613,30 @@ rx_state = 0;
 break;
 }
 }
+if (mic_stream_en && esp_connected && ++mic_timer >= 280) {
+mic_timer = 0;
+uint16_t amp = BK4819_ReadRegister(0x64);
+mic_buf[mic_pos++] = (uint8_t)(amp & 0xFF);
+if (mic_pos >= sizeof(mic_buf)) {
+send_packet(EVT_MIC_AUDIO, mic_buf, sizeof(mic_buf));
+mic_pos = 0;
+}
+}
+if (cc_active && esp_connected && ++cc_timer >= 1200) {
+cc_timer = 0;
+uint32_t f = cc_start_f + cc_step_f * cc_idx;
+BK4819_SetFrequency(f);
+uint16_t r = BK4819_GetRSSI();
+if (r >= cc_thresh) {
+uint8_t found[6] = {
+(uint8_t)(f & 0xFF), (uint8_t)(f >> 8),
+(uint8_t)(f >> 16), (uint8_t)(f >> 24),
+(uint8_t)(r & 0xFF), (uint8_t)(r >> 8)
+};
+send_packet(EVT_CC_FOUND, found, 6);
+}
+if (++cc_idx >= cc_steps) cc_idx = 0;
+}
 if (++bat_timer > 400000) {
 bat_timer = 0;
 BOARD_ADC_GetBatteryInfo(&gBatteryCurrentVoltage, &gBatteryCurrent);
@@ -500,8 +657,9 @@ send_packet(EVT_KEY_CHANGE, evt, 2);
 }
 if (++idle_ticks > 600000) {
 esp_connected = false;
-BK4819_SetupPowerAmplifier(0, 0);
-BK4819_TurnsOffTones_TurnsOnRX();
+mic_stream_en = false;
+cc_active = false;
+stop_tx_hw();
 dot_step = 1;
 play_typing_intro();
 render_boot_screen(dot_step, 0);

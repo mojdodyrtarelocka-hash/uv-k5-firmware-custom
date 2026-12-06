@@ -3,7 +3,7 @@
 #include "bsp/dp32g030/uart.h"
 #include "driver/uart.h"
 static bool UART_IsLogEnabled;
-uint8_t UART_DMA_Buffer[2048];
+uint8_t UART_DMA_Buffer;
 void UART_Init(void)
 {
 uint32_t Delta;
@@ -37,7 +37,7 @@ DMA_CH0->MOD = 0
 DMA_INTEN = 0;
 DMA_INTST = 0xFFFFFFFFU;
 DMA_CH0->CTR = 0
-| DMA_CH_CTR_CH_ENABLE_BITS_ENABLE
+| DMA_CH_CTR_CH_EN_BITS_ENABLE
 | ((0x7FF << DMA_CH_CTR_LENGTH_SHIFT) & DMA_CH_CTR_LENGTH_MASK)
 | DMA_CH_CTR_LOOP_BITS_ENABLE
 | DMA_CH_CTR_PRI_BITS_MEDIUM

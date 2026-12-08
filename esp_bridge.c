@@ -17,6 +17,8 @@
 #define SYNC1 0xAA
 #define SYNC2 0x55
 #define SYNC3 0xCC
+#define KEY_DEBOUNCE_THRESHOLD 1000
+#define PTT_DEBOUNCE_THRESHOLD 1000
 enum {
 CMD_PING          = 0x01,
 CMD_SCREEN_FULL   = 0x02,
@@ -45,8 +47,8 @@ EVT_CC_FOUND      = 0x83
 static uint8_t * const rx_buf = (uint8_t *)gFrameBuffer;
 static uint16_t rx_pos = 0;
 static uint8_t rx_state = 0;
-static uint16_t rx_len = 0;
 static uint8_t rx_cmd = 0;
+static uint16_t rx_len = 0;
 static uint16_t rx_crc = 0;
 static uint16_t calc_crc = 0;
 static bool esp_connected = false;
@@ -65,6 +67,20 @@ static uint32_t cc_step_f = 2500;
 static uint8_t cc_steps = 40;
 static uint8_t cc_idx = 0;
 static uint16_t cc_thresh = 110;
+static uint8_t stable_key = KEY_INVALID;
+static bool stable_ptt = false;
+static uint8_t raw_key_prev = KEY_INVALID;
+static bool raw_ptt_prev = false;
+static uint32_t key_debounce_ticks = 0;
+static uint32_t ptt_debounce_ticks = 0;
+static void reset_key_state(void) {
+stable_key = KEY_INVALID;
+stable_ptt = false;
+raw_key_prev = KEY_INVALID;
+raw_ptt_prev = false;
+key_debounce_ticks = 0;
+ptt_debounce_ticks = 0;
+}
 static uint32_t fast_rand(void) {
 rng_state ^= rng_state << 13;
 rng_state ^= rng_state >> 17;
@@ -126,32 +142,32 @@ is_transmitting = false;
 tx_tot_ticks = 0;
 }
 static const uint8_t micro_font[] = {
-0x1F, 0x02, 0x1F, // 0: M
-0x1F, 0x11, 0x1F, // 1: O
-0x0E, 0x11, 0x11, // 2: C
-0x01, 0x1F, 0x01, // 3: T
-0x0E, 0x15, 0x1E, // 4: Q
-0x0F, 0x10, 0x0F, // 5: U
-0x1E, 0x05, 0x1E, // 6: A
-0x1F, 0x05, 0x1A, // 7: R
-0x1F, 0x15, 0x11, // 8: E
-0x00, 0x0A, 0x00, // 9: :
-0x1B, 0x04, 0x1B, // 10: Ж
-0x1F, 0x08, 0x1F, // 11: И
-0x1C, 0x17, 0x1C, // 12: Д
-0x1E, 0x05, 0x1E, // 13: А
-0x1F, 0x04, 0x1F, // 14: Н
-0x1F, 0x15, 0x11, // 15: Е
-0x1F, 0x04, 0x1B, // 16: К
-0x1F, 0x15, 0x0A, // 17: В
-0x00, 0x10, 0x00, // 18: .
-0x00, 0x00, 0x00, // 19: ПРОБЕЛ
-0x18, 0x04, 0x03, // 20: /
-0x12, 0x15, 0x09, // 21: S
-0x01, 0x1F, 0x01, // 22: T
-0x1F, 0x1F, 0x1F, // 23: курсор
-0x1F, 0x11, 0x1F, // 24: 0
-0x12, 0x1F, 0x10  // 25: 1
+0x1F, 0x02, 0x1F,
+0x1F, 0x11, 0x1F,
+0x1F, 0x15, 0x15,
+0x01, 0x1F, 0x01,
+0x0E, 0x15, 0x1F,
+0x0F, 0x10, 0x0F,
+0x1F, 0x05, 0x1F,
+0x1F, 0x05, 0x1A,
+0x1F, 0x15, 0x11,
+0x00, 0x0A, 0x00,
+0x1F, 0x04, 0x1F,
+0x1F, 0x08, 0x1F,
+0x1C, 0x17, 0x1C,
+0x1E, 0x05, 0x1E,
+0x1F, 0x04, 0x1F,
+0x1F, 0x15, 0x11,
+0x1F, 0x04, 0x1B,
+0x1F, 0x10, 0x10,
+0x00, 0x10, 0x00,
+0x00, 0x00, 0x00,
+0x18, 0x04, 0x03,
+0x1F, 0x11, 0x0E,
+0x01, 0x1F, 0x01,
+0x1F, 0x1F, 0x1F,
+0x1F, 0x11, 0x1F,
+0x12, 0x1F, 0x10
 };
 static uint8_t read_byte(const uint8_t *ptr, uint16_t offset) {
 uint8_t val = 0;
@@ -161,13 +177,13 @@ return val;
 static void write_byte(uint8_t *ptr, uint16_t offset, uint8_t val) {
 memcpy(ptr + offset, &val, 1);
 }
-static void draw_status_glitchable(uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y, uint8_t glitch_mode) {
+static void draw_status_glitchable(uint8_t x, const uint8_t *str, uint8_t len, int8_t shift_y, uint8_t glitch_mode) {
 uint8_t *sl = (uint8_t *)gStatusLine;
 uint8_t glitch_start = (fast_rand() % (len > 4 ? len - 3 : 1));
 uint8_t glitch_end = glitch_start + (fast_rand() % 5);
 for (uint8_t i = 0; i < len; i++) {
 uint8_t ch = read_byte(str, i);
-if (ch != 19 && glitch_mode > 0) {
+if (glitch_mode > 0) {
 if (glitch_mode == 2 || (i >= glitch_start && i <= glitch_end)) {
 ch = (fast_rand() & 1) ? 25 : 24;
 }
@@ -182,10 +198,10 @@ write_byte(sl, px, bits);
 }
 }
 }
-static void draw_micro_glitchable(uint8_t page, uint8_t x, const uint8_t *str, uint8_t len, uint8_t shift_y, uint8_t glitch_mode) {
+static void draw_micro_glitchable(uint8_t page, uint8_t x, const uint8_t *str, uint8_t len, int8_t shift_y, uint8_t glitch_mode) {
 uint8_t *fb = (uint8_t *)gFrameBuffer;
 uint8_t glitch_start = (fast_rand() % (len > 3 ? len - 2 : 1));
-uint8_t glitch_end = glitch_start + 2 + (fast_rand() % 4);
+uint8_t glitch_end = glitch_start + (fast_rand() % 4);
 for (uint8_t i = 0; i < len; i++) {
 uint8_t ch = read_byte(str, i);
 if (ch != 19 && glitch_mode > 0) {
@@ -205,34 +221,34 @@ write_byte(fb, page * 128 + px, bits);
 }
 static void play_typing_intro(void) {
 const uint8_t cmd_str[] = {20, 21, 22, 6, 7, 22, 19, 4, 5, 6, 7, 8};
-memset(gStatusLine, 0, sizeof(gStatusLine));
+uint8_t cursor = 23;
 memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
 ST7565_BlitFullScreen();
 for (uint8_t len = 1; len <= 12; len++) {
 memset(gStatusLine, 0, sizeof(gStatusLine));
-draw_status_glitchable(1, cmd_str, len, 1, 0);
-uint8_t cursor = 23;
-draw_status_glitchable(1 + len * 4, &cursor, 1, 1, 0);
+draw_status_glitchable(12, cmd_str, len, 1, 0);
+uint8_t cursor_x = 12 + len * 4;
+draw_status_glitchable(cursor_x, &cursor, 1, 1, 0);
 ST7565_BlitStatusLine();
 SYSTEM_DelayMs(45);
 }
 for (uint8_t blink = 0; blink < 2; blink++) {
 memset(gStatusLine, 0, sizeof(gStatusLine));
-draw_status_glitchable(1, cmd_str, 12, 1, 0);
+draw_status_glitchable(12, cmd_str, 12, 1, 0);
 ST7565_BlitStatusLine();
 SYSTEM_DelayMs(55);
-uint8_t cursor = 23;
-draw_status_glitchable(1 + 12 * 4, &cursor, 1, 1, 0);
+draw_status_glitchable(12 + 12 * 4, &cursor, 1, 1, 0);
 ST7565_BlitStatusLine();
 SYSTEM_DelayMs(55);
 }
 }
 static void render_boot_screen(uint8_t dots, uint8_t glitch_stage) {
-memset(gStatusLine, 0, sizeof(gStatusLine));
+const uint8_t cmd_str[] = {20, 21, 22, 6, 7, 22, 19, 4, 5, 6, 7, 8};
 memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
-const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 19, 1, 10, 11, 12, 13, 14, 11, 15};
+memset(gStatusLine, 0, sizeof(gStatusLine));
+const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 19, 1, 10, 11, 12, 13, 14, 15};
 uint8_t top_x = (glitch_stage > 0) ? (1 + (fast_rand() & 0x03)) : 1;
-draw_status_glitchable(top_x, txt_wait, 19, 1, glitch_stage);
+draw_status_glitchable(top_x, txt_wait, 18, 1, glitch_stage);
 for (uint8_t d = 0; d < dots; d++) {
 uint8_t dot_ch = 18;
 draw_status_glitchable(top_x + 76 + d * 3, &dot_ch, 1, 1, 0);
@@ -258,11 +274,11 @@ for (uint8_t i = 3; i < 6; i++) crc = crc16_update(crc, read_byte(hdr, i));
 for (uint16_t i = 0; i < len; i++) crc = crc16_update(crc, read_byte(data, i));
 uint8_t tail[] = {(uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8)};
 UART_Send(hdr, 6);
-if (len > 0) UART_Send(data, len);
+if (len > 0 && data != NULL) UART_Send(data, len);
 UART_Send(tail, 2);
 }
 static void play_dtmf_char(char c) {
-static const uint16_t d_low[4] = {697, 770, 852, 941};
+static const uint16_t d_low[4]  = {697, 770, 852, 941};
 static const uint16_t d_high[4] = {1209, 1336, 1477, 1633};
 uint8_t r = 3, col = 1;
 if (c >= '1' && c <= '9') { r = (c - '1') / 3; col = (c - '1') % 3; }
@@ -287,6 +303,7 @@ uint8_t b2 = (len > 2) ? read_byte(payload, 2) : 0;
 uint8_t b3 = (len > 3) ? read_byte(payload, 3) : 0;
 switch (cmd) {
 case CMD_PING: {
+reset_key_state();
 uint8_t pong[] = {0x42, 0x05};
 send_packet(CMD_PING, pong, 2);
 break;
@@ -358,10 +375,10 @@ break;
 }
 case CMD_GET_TELEMETRY: {
 uint16_t rssi = BK4819_GetRSSI();
-uint8_t noise = BK4819_GetExNoiceIndicator();
+uint8_t noise = BK4819_GetExNoiseIndicator();
 uint8_t glitch = BK4819_GetGlitchIndicator();
-uint8_t key = (uint8_t)KEYBOARD_Poll();
-uint8_t ptt = GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? 1 : 0;
+uint8_t key = stable_key;
+uint8_t ptt = stable_ptt ? 1 : 0;
 uint16_t vbat = gBatteryVoltageAverage;
 uint16_t temp = read_bk4819_temp_raw();
 uint8_t resp[] = {
@@ -376,7 +393,7 @@ break;
 case CMD_BEEP: {
 if (len == 4) {
 uint16_t freq = (uint16_t)b0 | ((uint16_t)b1 << 8);
-uint16_t dur = (uint16_t)b2 | ((uint16_t)b3 << 8);
+uint16_t dur  = (uint16_t)b2 | ((uint16_t)b3 << 8);
 bridge_play_beep(freq);
 SYSTEM_DelayMs(dur);
 bridge_audio_off();
@@ -426,7 +443,7 @@ break;
 case CMD_SWEEP: {
 if (len >= 9) {
 uint32_t f_start = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
-uint32_t f_step = (uint32_t)read_byte(payload, 4) | ((uint32_t)read_byte(payload, 5) << 8)
+uint32_t f_step  = (uint32_t)read_byte(payload, 4) | ((uint32_t)read_byte(payload, 5) << 8)
 | ((uint32_t)read_byte(payload, 6) << 16) | ((uint32_t)read_byte(payload, 7) << 24);
 uint8_t pts = read_byte(payload, 8);
 if (pts > 64) pts = 64;
@@ -448,10 +465,10 @@ if (len >= 1) {
 cc_active = (b0 != 0);
 if (cc_active && len >= 11) {
 cc_start_f = (uint32_t)b1 | ((uint32_t)b2 << 8) | ((uint32_t)b3 << 16) | ((uint32_t)read_byte(payload, 4) << 24);
-cc_step_f = (uint32_t)read_byte(payload, 5) | ((uint32_t)read_byte(payload, 6) << 8)
+cc_step_f  = (uint32_t)read_byte(payload, 5) | ((uint32_t)read_byte(payload, 6) << 8)
 | ((uint32_t)read_byte(payload, 7) << 16) | ((uint32_t)read_byte(payload, 8) << 24);
-cc_steps = read_byte(payload, 9);
-cc_thresh = read_byte(payload, 10);
+cc_steps   = read_byte(payload, 9);
+cc_thresh  = read_byte(payload, 10);
 if (!cc_steps) cc_steps = 40;
 cc_idx = 0;
 } else if (!cc_active) {
@@ -511,7 +528,10 @@ uint16_t freq = (uint16_t)b0 | ((uint16_t)b1 << 8);
 uint8_t to_air = b2;
 if (freq == 0) {
 BK4819_WriteRegister(0x70, 0);
-if (!to_air) { bridge_audio_off(); if (!is_transmitting) BK4819_TurnsOffTones_TurnsOnRX(); }
+if (!to_air) {
+bridge_audio_off();
+if (!is_transmitting) BK4819_TurnsOffTones_TurnsOnRX();
+}
 } else if (to_air) {
 BK4819_WriteRegister(0x71, (uint16_t)(freq * 10.3244f));
 BK4819_WriteRegister(0x70, 0x8060);
@@ -524,8 +544,7 @@ break;
 }
 }
 void ESP_Bridge_Run(void) {
-uint8_t last_key = KEY_INVALID;
-bool last_ptt = false;
+reset_key_state();
 uint16_t read_idx = 0;
 uint8_t dot_step = 1;
 uint32_t anim_timer = 0;
@@ -630,18 +649,36 @@ BOARD_ADC_GetBatteryInfo(&gBatteryCurrentVoltage, &gBatteryCurrent);
 gBatteryVoltageAverage = gBatteryCurrentVoltage;
 }
 if (esp_connected) {
-uint8_t key = (uint8_t)KEYBOARD_Poll();
-bool ptt = GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? true : false;
-if (key != last_key || ptt != last_ptt) {
-last_key = key;
-last_ptt = ptt;
-uint8_t evt[2] = {(uint8_t)key, ptt ? 1 : 0};
+uint8_t raw_key = (uint8_t)KEYBOARD_Poll();
+bool raw_ptt = GPIO_CheckBit(&GPIOC->DATA, GPIOC_PIN_PTT) ? true : false;
+bool state_changed = false;
+if (raw_key != raw_key_prev) {
+raw_key_prev = raw_key;
+key_debounce_ticks = 0;
+} else if (raw_key != stable_key) {
+if (++key_debounce_ticks >= KEY_DEBOUNCE_THRESHOLD) {
+stable_key = raw_key;
+state_changed = true;
+}
+}
+if (raw_ptt != raw_ptt_prev) {
+raw_ptt_prev = raw_ptt;
+ptt_debounce_ticks = 0;
+} else if (raw_ptt != stable_ptt) {
+if (++ptt_debounce_ticks >= PTT_DEBOUNCE_THRESHOLD) {
+stable_ptt = raw_ptt;
+state_changed = true;
+}
+}
+if (state_changed) {
+uint8_t evt[2] = {stable_key, stable_ptt ? 1 : 0};
 send_packet(EVT_KEY_CHANGE, evt, 2);
 }
 if (++idle_ticks > 2500000) {
 esp_connected = false;
 mic_stream_en = false;
 cc_active = false;
+reset_key_state();
 if (is_transmitting) stop_tx_hw();
 dot_step = 1;
 play_typing_intro();

@@ -59,7 +59,7 @@ static uint8_t tx_pa_bias = 0x60;
 static bool is_transmitting = false;
 static uint32_t tx_tot_ticks = 0;
 static bool mic_stream_en = false;
-static uint8_t mic_buf\(64\);
+static uint8_t mic_buf[64];
 static uint8_t mic_pos = 0;
 static bool cc_active = false;
 static uint32_t cc_start_f = 43307500;
@@ -141,7 +141,7 @@ BK4819_RX_TurnOn();
 is_transmitting = false;
 tx_tot_ticks = 0;
 }
-static const uint8_t micro_font[] = {
+static const uint8_t micro_font[78] = {
 0x1F, 0x02, 0x1F,
 0x1F, 0x11, 0x1F,
 0x1F, 0x15, 0x15,
@@ -220,7 +220,7 @@ write_byte(fb, page * 128 + px, bits);
 }
 }
 static void play_typing_intro(void) {
-const uint8_t cmd_str[] = {20, 21, 22, 6, 7, 22, 19, 4, 5, 6, 7, 8};
+const uint8_t cmd_str[12] = {20, 21, 22, 6, 7, 22, 19, 4, 5, 6, 7, 8};
 uint8_t cursor = 23;
 memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
 ST7565_BlitFullScreen();
@@ -245,14 +245,14 @@ SYSTEM_DelayMs(55);
 static void render_boot_screen(uint8_t dots, uint8_t glitch_stage) {
 memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
 memset(gStatusLine, 0, sizeof(gStatusLine));
-const uint8_t txt_wait[] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 19, 1, 10, 11, 12, 13, 14, 15};
+const uint8_t txt_wait[18] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 19, 1, 10, 11, 12, 13, 14, 15};
 uint8_t top_x = (glitch_stage > 0) ? (1 + (fast_rand() & 0x03)) : 1;
 draw_status_glitchable(top_x, txt_wait, 18, 1, glitch_stage);
 for (uint8_t d = 0; d < dots; d++) {
 uint8_t dot_ch = 18;
 draw_status_glitchable(top_x + 76 + d * 3, &dot_ch, 1, 1, 0);
 }
-const uint8_t txt_inact[] = {14, 15, 13, 16, 3, 11, 17, 14, 1};
+const uint8_t txt_inact[9] = {14, 15, 13, 16, 3, 11, 17, 14, 1};
 uint8_t bot_x = (glitch_stage > 0) ? (91 - (fast_rand() & 0x03)) : 91;
 draw_micro_glitchable(6, bot_x, txt_inact, 9, 3, glitch_stage);
 ST7565_BlitStatusLine();
@@ -267,26 +267,26 @@ else crc <<= 1;
 return crc;
 }
 static void send_packet(uint8_t cmd, const uint8_t *data, uint16_t len) {
-uint8_t hdr[] = {SYNC1, SYNC2, SYNC3, cmd, (uint8_t)(len & 0xFF), (uint8_t)(len >> 8)};
+uint8_t hdr[6] = {SYNC1, SYNC2, SYNC3, cmd, (uint8_t)(len & 0xFF), (uint8_t)(len >> 8)};
 uint16_t crc = 0xFFFF;
 for (uint8_t i = 3; i < 6; i++) crc = crc16_update(crc, read_byte(hdr, i));
 for (uint16_t i = 0; i < len; i++) crc = crc16_update(crc, read_byte(data, i));
-uint8_t tail[] = {(uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8)};
+uint8_t tail[2] = {(uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8)};
 UART_Send(hdr, 6);
 if (len > 0 && data != NULL) UART_Send(data, len);
 UART_Send(tail, 2);
 }
 static void play_dtmf_char(char c) {
-static const uint16_t d_low\(4\)  = {697, 770, 852, 941};
-static const uint16_t d_high\(4\) = {1209, 1336, 1477, 1633};
+static const uint16_t d_low[4]  = {697, 770, 852, 941};
+static const uint16_t d_high[4] = {1209, 1336, 1477, 1633};
 uint8_t r = 3, col = 1;
 if (c >= '1' && c <= '9') { r = (c - '1') / 3; col = (c - '1') % 3; }
 else if (c == '*') { r = 3; col = 0; }
 else if (c == '0') { r = 3; col = 1; }
 else if (c == '#') { r = 3; col = 2; }
 else if (c >= 'A' && c <= 'D') { r = c - 'A'; col = 3; }
-BK4819_WriteRegister(0x71, (uint16_t)(d_low\(r\) * 10.3244f));
-BK4819_WriteRegister(0x72, (uint16_t)(d_high\(col\) * 10.3244f));
+BK4819_WriteRegister(0x71, (uint16_t)(d_low[r] * 10.3244f));
+BK4819_WriteRegister(0x72, (uint16_t)(d_high[col] * 10.3244f));
 BK4819_WriteRegister(0x70, 0x8060);
 }
 static uint16_t read_bk4819_temp_raw(void) {
@@ -303,7 +303,7 @@ uint8_t b3 = (len > 3) ? read_byte(payload, 3) : 0;
 switch (cmd) {
 case CMD_PING: {
 reset_key_state();
-uint8_t pong[] = {0x42, 0x05};
+uint8_t pong[2] = {0x42, 0x05};
 send_packet(CMD_PING, pong, 2);
 break;
 }
@@ -351,7 +351,7 @@ break;
 case CMD_READ_REG: {
 if (len == 1) {
 uint16_t val = BK4819_ReadRegister(b0);
-uint8_t resp[] = {b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
+uint8_t resp[3] = {b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
 send_packet(CMD_READ_REG, resp, 3);
 }
 break;
@@ -380,7 +380,7 @@ uint8_t key = stable_key;
 uint8_t ptt = stable_ptt ? 1 : 0;
 uint16_t vbat = gBatteryVoltageAverage;
 uint16_t temp = read_bk4819_temp_raw();
-uint8_t resp[] = {
+uint8_t resp[10] = {
 (uint8_t)(rssi & 0xFF), (uint8_t)(rssi >> 8),
 noise, glitch, key, ptt,
 (uint8_t)(vbat & 0xFF), (uint8_t)(vbat >> 8),
@@ -402,7 +402,7 @@ break;
 }
 case CMD_SET_BAUD: {
 if (len >= 1) {
-uint8_t ack[] = {b0, 0x01};
+uint8_t ack[2] = {b0, 0x01};
 send_packet(CMD_SET_BAUD, ack, 2);
 }
 break;
@@ -446,12 +446,12 @@ uint32_t f_step  = (uint32_t)read_byte(payload, 4) | ((uint32_t)read_byte(payloa
 | ((uint32_t)read_byte(payload, 6) << 16) | ((uint32_t)read_byte(payload, 7) << 24);
 uint8_t pts = read_byte(payload, 8);
 if (pts > 64) pts = 64;
-uint8_t out\(64\);
+uint8_t out[64];
 for (uint8_t i = 0; i < pts; i++) {
 BK4819_SetFrequency(f_start + f_step * i);
 SYSTEM_DelayMs(2);
 uint16_t r = BK4819_GetRSSI();
-out\(i\) = (r > 40) ? (uint8_t)((r - 40) >> 1) : 0;
+out[i] = (r > 40) ? (uint8_t)((r - 40) >> 1) : 0;
 }
 BK4819_SetFrequency(current_freq);
 BK4819_RX_TurnOn();
@@ -621,7 +621,7 @@ stop_tx_hw();
 if (mic_stream_en && esp_connected && ++mic_timer >= 280) {
 mic_timer = 0;
 uint16_t amp = BK4819_ReadRegister(0x64);
-mic_buf\(mic_{p}os++\) = (uint8_t)(amp & 0xFF);
+mic_buf[mic_pos++] = (uint8_t)(amp & 0xFF);
 if (mic_pos >= sizeof(mic_buf)) {
 send_packet(EVT_MIC_AUDIO, mic_buf, sizeof(mic_buf));
 mic_pos = 0;
@@ -633,7 +633,7 @@ uint32_t f = cc_start_f + cc_step_f * cc_idx;
 BK4819_SetFrequency(f);
 uint16_t r = BK4819_GetRSSI();
 if (r >= cc_thresh) {
-uint8_t found\(6\) = {
+uint8_t found[6] = {
 (uint8_t)(f & 0xFF), (uint8_t)(f >> 8),
 (uint8_t)(f >> 16), (uint8_t)(f >> 24),
 (uint8_t)(r & 0xFF), (uint8_t)(r >> 8)
@@ -670,7 +670,7 @@ state_changed = true;
 }
 }
 if (state_changed) {
-uint8_t evt\(2\) = {stable_key, stable_ptt ? 1 : 0};
+uint8_t evt[2] = {stable_key, stable_ptt ? 1 : 0};
 send_packet(EVT_KEY_CHANGE, evt, 2);
 }
 if (++idle_ticks > 2500000) {

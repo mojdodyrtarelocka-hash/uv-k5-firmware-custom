@@ -120,7 +120,7 @@ BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
 SYSTEM_DelayMs(5);
 BK4819_SetupPowerAmplifier(tx_pa_bias, current_freq);
 SYSTEM_DelayMs(10);
-BK4819_EnableRfTx();
+BK4819_WriteRegister(0x30, 0xC1FE);
 if (reg70 & 0x8000) {
 BK4819_WriteRegister(0x71, reg71);
 BK4819_WriteRegister(0x72, reg72);
@@ -142,32 +142,32 @@ is_transmitting = false;
 tx_tot_ticks = 0;
 }
 static const uint8_t micro_font[78] = {
-0x1F, 0x11, 0x1F, // 0: о
-0x14, 0x08, 0x14, // 1: ж
-0x1F, 0x04, 0x1F, // 2: и
-0x1C, 0x17, 0x1C, // 3: д
-0x1F, 0x05, 0x1F, // 4: а
-0x1F, 0x04, 0x1F, // 5: н
-0x1F, 0x04, 0x1F, // 6: и (u)
-0x1F, 0x15, 0x11, // 7: е (e)
-0x00, 0x00, 0x00, // 8: пробел
-0x1F, 0x10, 0x1F, // 9: u
-0x1F, 0x05, 0x1F, // 10: a
-0x1F, 0x05, 0x02, // 11: r / г
-0x01, 0x1F, 0x01, // 12: t / т
-0x1F, 0x15, 0x11, // 13: е
-0x1F, 0x04, 0x1F, // 14: н
-0x1F, 0x08, 0x14, // 15: к
-0x1F, 0x15, 0x0A, // 16: в
-0x1F, 0x14, 0x1C, // 17: ы / ь
-0x00, 0x10, 0x00, // 18: .
-0x0E, 0x15, 0x1E, // 19: Q
-0x18, 0x06, 0x01, // 20: /
-0x04, 0x1F, 0x04, // 21: s
-0x1F, 0x05, 0x02, // 22: r
-0x10, 0x10, 0x10, // 23: _
-0x15, 0x0A, 0x15, // 24: glitch1
-0x0A, 0x15, 0x0A  // 25: glitch2
+0x1F, 0x02, 0x1F,
+0x1F, 0x11, 0x1F,
+0x1F, 0x15, 0x15,
+0x01, 0x1F, 0x01,
+0x0E, 0x15, 0x1F,
+0x1F, 0x01, 0x01,
+0x1F, 0x05, 0x1F,
+0x1F, 0x05, 0x1A,
+0x1F, 0x15, 0x11,
+0x1F, 0x08, 0x1F,
+0x1F, 0x04, 0x1F,
+0x1F, 0x08, 0x1F,
+0x1C, 0x17, 0x1C,
+0x1E, 0x11, 0x1E,
+0x1F, 0x04, 0x1F,
+0x1F, 0x15, 0x11,
+0x1F, 0x04, 0x1B,
+0x1F, 0x10, 0x10,
+0x00, 0x10, 0x00,
+0x00, 0x00, 0x00,
+0x18, 0x06, 0x01,
+0x1F, 0x11, 0x0E,
+0x01, 0x1F, 0x01,
+0x1F, 0x1F, 0x1F,
+0x15, 0x0A, 0x15,
+0x12, 0x1F, 0x10
 };
 static uint8_t read_byte(const uint8_t *ptr, uint16_t offset) {
 uint8_t val = 0;
@@ -185,7 +185,7 @@ for (uint8_t i = 0; i < len; i++) {
 uint8_t ch = read_byte(str, i);
 if (glitch_mode > 0) {
 if (glitch_mode == 2 || (i >= glitch_start && i <= glitch_end)) {
-ch = (fast_rand() & 1) ? 24 : 25;
+ch = (fast_rand() & 1) ? 25 : 24;
 }
 }
 if (ch > 25) ch = 19;
@@ -204,9 +204,9 @@ uint8_t glitch_start = (fast_rand() % (len > 3 ? len - 2 : 1));
 uint8_t glitch_end = glitch_start + (fast_rand() % 4);
 for (uint8_t i = 0; i < len; i++) {
 uint8_t ch = read_byte(str, i);
-if (ch != 18 && glitch_mode > 0) {
+if (ch != 19 && glitch_mode > 0) {
 if (glitch_mode == 2 || (i >= glitch_start && i <= glitch_end)) {
-ch = (fast_rand() & 1) ? 24 : 25;
+ch = (fast_rand() & 1) ? 25 : 24;
 }
 }
 if (ch > 25) ch = 19;
@@ -245,12 +245,12 @@ SYSTEM_DelayMs(55);
 static void render_boot_screen(uint8_t dots, uint8_t glitch_stage) {
 memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
 memset(gStatusLine, 0, sizeof(gStatusLine));
-const uint8_t txt_wait[13] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+const uint8_t txt_wait[18] = {0, 1, 2, 3, 19, 4, 5, 6, 7, 8, 19, 1, 10, 11, 12, 13, 14, 15};
 uint8_t top_x = (glitch_stage > 0) ? (1 + (fast_rand() & 0x03)) : 1;
-draw_status_glitchable(top_x, txt_wait, 13, 1, glitch_stage);
+draw_status_glitchable(top_x, txt_wait, 18, 1, glitch_stage);
 for (uint8_t d = 0; d < dots; d++) {
 uint8_t dot_ch = 18;
-draw_status_glitchable(top_x + 52 + d * 3, &dot_ch, 1, 1, 0);
+draw_status_glitchable(top_x + 76 + d * 3, &dot_ch, 1, 1, 0);
 }
 const uint8_t txt_inact[9] = {14, 15, 13, 16, 3, 11, 17, 14, 1};
 uint8_t bot_x = (glitch_stage > 0) ? (91 - (fast_rand() & 0x03)) : 91;
@@ -374,7 +374,7 @@ break;
 }
 case CMD_GET_TELEMETRY: {
 uint16_t rssi = BK4819_GetRSSI();
-uint8_t noise = BK4819_GetExNoiseIndicator();
+uint8_t noise = BK4819_GetExNoiceIndicator();
 uint8_t glitch = BK4819_GetGlitchIndicator();
 uint8_t cur_k = (uint8_t)KEYBOARD_Poll();
 uint8_t key = (cur_k != KEY_INVALID) ? cur_k : stable_key;

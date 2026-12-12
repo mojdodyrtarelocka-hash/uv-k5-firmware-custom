@@ -106,6 +106,14 @@ else crc <<= 1;
 }
 return crc;
 }
+static uint8_t read_byte(const uint8_t *ptr, uint16_t offset) {
+uint8_t val = 0;
+memcpy(&val, ptr + offset, 1);
+return val;
+}
+static void write_byte(uint8_t *ptr, uint16_t offset, uint8_t val) {
+memcpy(ptr + offset, &val, 1);
+}
 static void send_packet(uint8_t cmd, const uint8_t *data, uint16_t len) {
 ARR(uint8_t, hdr, 6) = {
 SYNC1, SYNC2, SYNC3,
@@ -114,8 +122,8 @@ cmd,
 (uint8_t)(len >> 8)
 };
 uint16_t crc = 0xFFFF;
-for (uint8_t i = 3; i < 6; i++) crc = crc16_update(crc, *(hdr + i));
-for (uint16_t i = 0; i < len; i++) crc = crc16_update(crc, *(data + i));
+for (uint8_t i = 3; i < 6; i++) crc = crc16_update(crc, read_byte(hdr, i));
+for (uint16_t i = 0; i < len; i++) crc = crc16_update(crc, read_byte(data, i));
 ARR(uint8_t, ftr, 2) = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
 UART_Send(hdr, 6);
 if (len > 0 && data != NULL) UART_Send(data, len);
@@ -248,14 +256,6 @@ static const ARR(uint8_t, micro_font, 60) = {
 0x15, 0x0A, 0x15,
 0x0A, 0x15, 0x0A
 };
-static uint8_t read_byte(const uint8_t *ptr, uint16_t offset) {
-uint8_t val = 0;
-memcpy(&val, ptr + offset, 1);
-return val;
-}
-static void write_byte(uint8_t *ptr, uint16_t offset, uint8_t val) {
-memcpy(ptr + offset, &val, 1);
-}
 static void draw_status_glitchable(uint8_t x, const uint8_t *str, uint8_t len, int8_t shift_y, uint8_t glitch_mode) {
 uint8_t *sl = (uint8_t *)gStatusLine;
 uint8_t glitch_start = (fast_rand() % (len > 4 ? len - 3 : 1));
@@ -483,7 +483,7 @@ for (uint8_t i = 0; i < cnt; i++) {
 BK4819_SetFrequency(f_start + f_step * i);
 SYSTEM_DelayMs(1);
 uint16_t r = BK4819_GetRSSI();
-*(rssi_arr + i) = (r > 255) ? 255 : (uint8_t)r;
+write_byte(rssi_arr, i, (r > 255) ? 255 : (uint8_t)r);
 }
 BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
@@ -581,8 +581,8 @@ case CMD_TX_POLAR: {
 for (uint16_t i = 0; i + 1 < len; i += 2) {
 uint16_t next = (polar_head + 2) & (POLAR_BUF_SIZE - 1);
 if (next != polar_tail) {
-*(polar_buf + polar_head) = read_byte(payload, i);
-*(polar_buf + polar_head + 1) = read_byte(payload, i + 1);
+write_byte(polar_buf, polar_head, read_byte(payload, i));
+write_byte(polar_buf, polar_head + 1, read_byte(payload, i + 1));
 polar_head = next;
 }
 }
@@ -608,7 +608,7 @@ if (f_start > 100000000UL) { f_start /= 10; f_step /= 10; }
 if (cnt > 64) cnt = 64;
 ARR(uint8_t, swr_arr, 64);
 for (uint8_t i = 0; i < cnt; i++) {
-*(swr_arr + i) = (uint8_t)measure_antenna_swr(f_start + f_step * i);
+write_byte(swr_arr, i, (uint8_t)measure_antenna_swr(f_start + f_step * i));
 }
 BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
@@ -709,8 +709,8 @@ stop_tx_hw();
 if (is_transmitting && polar_tx_active && polar_head != polar_tail) {
 if (++polar_timer >= 140) {
 polar_timer = 0;
-uint8_t amp = (polar_buf + polar_tail);
-int8_t df   = (int8_t)((polar_buf + polar_tail + 1));
+uint8_t amp = read_byte(polar_buf, polar_tail);
+int8_t df   = (int8_t)read_byte(polar_buf, polar_tail + 1);
 polar_tail  = (polar_tail + 2) & (POLAR_BUF_SIZE - 1);
 if (amp > 0x52) amp = 0x52;
 BK4819_WriteRegister(0x36, ((uint16_t)amp << 8) | 0xA2);
@@ -721,9 +721,9 @@ if (mic_stream_en && esp_connected && ++mic_timer >= 280) {
 mic_timer = 0;
 uint16_t disc = BK4819_ReadRegister(0x64);
 uint16_t rssi = BK4819_GetRSSI();
-*(mic_buf + mic_pos) = (uint8_t)(disc >> 8);
+write_byte(mic_buf, mic_pos, (uint8_t)(disc >> 8));
 mic_pos++;
-*(mic_buf + mic_pos) = (rssi > 255) ? 255 : (uint8_t)rssi;
+write_byte(mic_buf, mic_pos, (rssi > 255) ? 255 : (uint8_t)rssi);
 mic_pos++;
 if (mic_pos >= 64) {
 send_packet(EVT_MIC_AUDIO, mic_buf, 64);

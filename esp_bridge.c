@@ -48,7 +48,7 @@ EVT_MIC_AUDIO      = 0x82,
 EVT_CC_FOUND       = 0x83,
 EVT_ANT_REPORT     = 0x84
 };
-static uint8_t * const rx_buf = (uint8_t *)gFrameBuffer;
+static ARR(uint8_t, cmd_buf, 1024);
 static uint16_t rx_pos = 0;
 static uint8_t rx_state = 0;
 static uint8_t rx_cmd = 0;
@@ -258,6 +258,8 @@ break;
 }
 case CMD_SCREEN_FULL: {
 if (len == 1024) {
+memcpy((uint8_t *)gStatusLine, payload, 128);
+memcpy((uint8_t *)gFrameBuffer, payload + 128, 896);
 ST7565_BlitStatusLine();
 ST7565_BlitFullScreen();
 }
@@ -265,8 +267,13 @@ break;
 }
 case CMD_SCREEN_LINE: {
 if (len == 129 && b0 < 8) {
-memcpy((uint8_t *)gFrameBuffer + (uint16_t)b0 * 128, payload + 1, 128);
-ST7565_BlitLine(b0);
+if (b0 == 0) {
+memcpy((uint8_t *)gStatusLine, payload + 1, 128);
+ST7565_BlitStatusLine();
+} else {
+memcpy((uint8_t *)gFrameBuffer + (uint16_t)(b0 - 1) * 128, payload + 1, 128);
+ST7565_BlitLine(b0 - 1);
+}
 }
 break;
 }
@@ -573,11 +580,7 @@ if (rx_len > 1024) rx_state = 0;
 else rx_state = (rx_len == 0) ? 7 : 6;
 break;
 case 6:
-if (rx_pos < 128) {
-write_byte((uint8_t *)gStatusLine, rx_pos, b);
-} else {
-write_byte(rx_buf, rx_pos - 128, b);
-}
+write_byte(cmd_buf, rx_pos, b);
 rx_pos++;
 calc_crc = crc16_update(calc_crc, b);
 if (rx_pos >= rx_len) rx_state = 7;
@@ -589,13 +592,7 @@ break;
 case 8:
 rx_crc |= ((uint16_t)b << 8);
 if (rx_crc == calc_crc) {
-if (rx_cmd == CMD_SCREEN_FULL && rx_len == 1024) {
-on_esp_link_up();
-ST7565_BlitStatusLine();
-ST7565_BlitFullScreen();
-} else {
-handle_command(rx_cmd, (const uint8_t *)gStatusLine, rx_len);
-}
+handle_command(rx_cmd, cmd_buf, rx_len);
 }
 rx_state = 0;
 break;

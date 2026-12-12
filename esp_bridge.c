@@ -14,43 +14,40 @@
 #include "settings.h"
 #include "helper/battery.h"
 #include <string.h>
-
 #define ARR(T, N, S) T N[S]
 #define SYNC1 0xAA
 #define SYNC2 0x55
 #define SYNC3 0xCC
 #define KEY_DEBOUNCE_THRESHOLD 80
 #define PTT_DEBOUNCE_THRESHOLD 80
-
 enum {
-    CMD_PING          = 0x01,
-    CMD_SCREEN_FULL   = 0x02,
-    CMD_SCREEN_LINE   = 0x03,
-    CMD_SET_FREQ      = 0x04,
-    CMD_WRITE_REG     = 0x05,
-    CMD_READ_REG      = 0x06,
-    CMD_SET_GPIO      = 0x07,
-    CMD_SET_PTT       = 0x08,
-    CMD_GET_TELEMETRY = 0x09,
-    CMD_BEEP          = 0x0A,
-    CMD_SET_BAUD      = 0x0B,
-    CMD_SET_TX_POWER  = 0x0C,
-    CMD_SET_AUDIO_CFG = 0x0D,
-    CMD_SET_BACKLIGHT = 0x0E,
-    CMD_SET_CONTRAST  = 0x0F,
-    CMD_SWEEP         = 0x10,
-    CMD_CC_START      = 0x11,
-    CMD_PLAY_SEQ      = 0x12,
-    CMD_MIC_STREAM    = 0x13,
-    CMD_TONE_OUT      = 0x14,
-    CMD_TX_POLAR      = 0x15,
-    CMD_ANT_SCAN      = 0x16,
-    EVT_KEY_CHANGE    = 0x81,
-    EVT_MIC_AUDIO     = 0x82,
-    EVT_CC_FOUND      = 0x83,
-    EVT_ANT_REPORT    = 0x84
+CMD_PING          = 0x01,
+CMD_SCREEN_FULL   = 0x02,
+CMD_SCREEN_LINE   = 0x03,
+CMD_SET_FREQ      = 0x04,
+CMD_WRITE_REG     = 0x05,
+CMD_READ_REG      = 0x06,
+CMD_SET_GPIO      = 0x07,
+CMD_SET_PTT       = 0x08,
+CMD_GET_TELEMETRY = 0x09,
+CMD_BEEP          = 0x0A,
+CMD_SET_BAUD      = 0x0B,
+CMD_SET_TX_POWER  = 0x0C,
+CMD_SET_AUDIO_CFG = 0x0D,
+CMD_SET_BACKLIGHT = 0x0E,
+CMD_SET_CONTRAST  = 0x0F,
+CMD_SWEEP         = 0x10,
+CMD_CC_START      = 0x11,
+CMD_PLAY_SEQ      = 0x12,
+CMD_MIC_STREAM    = 0x13,
+CMD_TONE_OUT      = 0x14,
+CMD_TX_POLAR      = 0x15,
+CMD_ANT_SCAN      = 0x16,
+EVT_KEY_CHANGE    = 0x81,
+EVT_MIC_AUDIO     = 0x82,
+EVT_CC_FOUND      = 0x83,
+EVT_ANT_REPORT    = 0x84
 };
-
 static ARR(uint8_t, cmd_buf, 1024);
 static uint16_t rx_pos = 0;
 static uint8_t rx_state = 0;
@@ -65,17 +62,15 @@ static uint32_t current_freq = 43392000;
 static uint8_t tx_pa_bias = 0x20;
 static bool is_transmitting = false;
 static uint32_t tx_tot_ticks = 0;
-
-#define POLAR_BUF_SIZE 1024
+static bool polar_tx_active = false;
 static ARR(uint8_t, polar_buf, POLAR_BUF_SIZE);
 static volatile uint16_t polar_head = 0;
 static volatile uint16_t polar_tail = 0;
-static bool polar_tx_active = false;
+static uint16_t last_swr_x10 = 10;
+static uint8_t tx_fault_code = 0;
 static bool mic_stream_en = false;
 static ARR(uint8_t, mic_buf, 64);
 static uint8_t mic_pos = 0;
-static uint16_t last_swr_x10 = 10;
-static uint8_t tx_fault_code = 0;
 static bool cc_active = false;
 static uint32_t cc_start_f = 43307500;
 static uint32_t cc_step_f = 2500;
@@ -88,247 +83,231 @@ static uint8_t raw_key_prev = KEY_INVALID;
 static bool raw_ptt_prev = false;
 static uint32_t key_debounce_ticks = 0;
 static uint32_t ptt_debounce_ticks = 0;
-
 static void reset_key_state(void) {
-    stable_key = KEY_INVALID;
-    stable_ptt = false;
-    raw_key_prev = KEY_INVALID;
-    raw_ptt_prev = false;
-    key_debounce_ticks = 0;
-    ptt_debounce_ticks = 0;
+stable_key = KEY_INVALID;
+stable_ptt = false;
+raw_key_prev = KEY_INVALID;
+raw_ptt_prev = false;
+key_debounce_ticks = 0;
+ptt_debounce_ticks = 0;
 }
-
 static uint16_t crc16_update(uint16_t crc, uint8_t b) {
-    crc ^= ((uint16_t)b << 8);
-    for (uint8_t i = 0; i < 8; i++) {
-        if (crc & 0x8000) crc = (crc << 1) ^ 0x1021;
-        else crc <<= 1;
-    }
-    return crc;
+crc ^= ((uint16_t)b << 8);
+for (uint8_t i = 0; i < 8; i++) {
+if (crc & 0x8000) crc = (crc << 1) ^ 0x1021;
+else crc <<= 1;
 }
-
+return crc;
+}
 static uint8_t read_byte(const uint8_t *ptr, uint16_t offset) {
-    uint8_t val = 0;
-    memcpy(&val, ptr + offset, 1);
-    return val;
+uint8_t val;
+memcpy(&val, ptr + offset, 1);
+return val;
 }
-
 static void write_byte(uint8_t *ptr, uint16_t offset, uint8_t val) {
-    memcpy(ptr + offset, &val, 1);
+memcpy(ptr + offset, &val, 1);
 }
-
 static void send_packet(uint8_t cmd, const uint8_t *data, uint16_t len) {
-    ARR(uint8_t, hdr, 6) = {
-        SYNC1, SYNC2, SYNC3,
-        cmd,
-        (uint8_t)(len & 0xFF),
-        (uint8_t)(len >> 8)
-    };
-    uint16_t crc = 0xFFFF;
-    for (uint8_t i = 3; i < 6; i++) crc = crc16_update(crc, read_byte(hdr, i));
-    for (uint16_t i = 0; i < len; i++) crc = crc16_update(crc, read_byte(data, i));
-    ARR(uint8_t, ftr, 2) = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
-    UART_Send(hdr, 6);
-    if (len > 0 && data != NULL) UART_Send(data, len);
-    UART_Send(ftr, 2);
+ARR(uint8_t, hdr, 6) = {
+SYNC1, SYNC2, SYNC3,
+cmd,
+(uint8_t)(len & 0xFF),
+(uint8_t)(len >> 8)
+};
+uint16_t crc = 0xFFFF;
+for (uint8_t i = 3; i < 6; i++) crc = crc16_update(crc, read_byte(hdr, i));
+for (uint16_t i = 0; i < len; i++) crc = crc16_update(crc, read_byte(data, i));
+ARR(uint8_t, ftr, 2) = { (uint8_t)(crc & 0xFF), (uint8_t)(crc >> 8) };
+UART_Send(hdr, 6);
+if (len > 0 && data != NULL) UART_Send(data, len);
+UART_Send(ftr, 2);
 }
-
 static void set_leds(bool rx_on, bool tx_on) {
-    BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, rx_on);
-    BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, tx_on);
+BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, rx_on);
+BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, tx_on);
 }
-
 static void on_esp_link_up(void) {
-    if (!esp_connected) {
-        esp_connected = true;
-        BACKLIGHT_TurnOn();
-        reset_key_state();
-        SYSTEM_DelayMs(150);
-        set_leds(false, false);
-    }
-    idle_ticks = 0;
+if (!esp_connected) {
+esp_connected = true;
+gpio_led_override = false;
+BACKLIGHT_TurnOn();
+set_leds(true, true);
+SYSTEM_DelayMs(150);
+set_leds(false, false);
 }
-
+idle_ticks = 0;
+}
 static void clear_display_idle(void) {
-    BACKLIGHT_TurnOff();
-    memset(gStatusLine, 0, sizeof(gStatusLine));
-    memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
-    ST7565_BlitStatusLine();
-    ST7565_BlitFullScreen();
+BACKLIGHT_TurnOff();
+memset(gStatusLine, 0, sizeof(gStatusLine));
+memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
+ST7565_BlitStatusLine();
+ST7565_BlitFullScreen();
 }
-
 static void bridge_audio_on(void) {
-    GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_AUDIO_PATH);
+GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_AUDIO_PATH);
 }
-
 static void bridge_audio_off(void) {
-    GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_AUDIO_PATH);
+GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_AUDIO_PATH);
 }
-
 static void bridge_set_contrast(uint8_t c) {
-    if (c > 63) c = 63;
-    ST7565_WriteByte(0x81);
-    ST7565_WriteByte(c);
+if (c > 63) c = 63;
+ST7565_WriteByte(0x81);
+ST7565_WriteByte(c);
 }
-
 static void bridge_play_beep(uint16_t freq) {
-    BK4819_EnterTxMute();
-    BK4819_SetAF(BK4819_AF_BEEP);
-    BK4819_WriteRegister(0x71, (uint16_t)(freq * 10.3244f));
-    BK4819_WriteRegister(0x70, 0x8060);
-    bridge_audio_on();
+BK4819_EnterTxMute();
+BK4819_SetAF(BK4819_AF_BEEP);
+BK4819_WriteRegister(0x71, (uint16_t)(freq * 10.3244f));
+BK4819_WriteRegister(0x70, 0x8060);
+bridge_audio_on();
 }
-
 static uint16_t measure_antenna_swr(uint32_t freq) {
-    uint16_t v_idle = 0, i_idle = 0, v_load = 0, i_load = 0;
-    BOARD_ADC_GetBatteryInfo(&v_idle, &i_idle);
-    BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, false);
-    BK4819_SetFrequency(freq);
-    BK4819_PrepareTransmit();
-    BK4819_PickRXFilterPathBasedOnFrequency(freq);
-    BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
-    BK4819_RX_TurnOn();
-    BK4819_SetupPowerAmplifier(0x1C, freq);
-    BK4819_WriteRegister(0x30, 0xC1FE);
-    SYSTEM_DelayMs(4);
-    BOARD_ADC_GetBatteryInfo(&v_load, &i_load);
-    uint16_t rssi_ref = BK4819_GetRSSI();
-    BK4819_SetupPowerAmplifier(0, 0);
-    BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, false);
-    int16_t di = (int16_t)i_load - (int16_t)i_idle;
-    if (di < 0) di = 0;
-    if (di < 12) return 99;
-    uint16_t swr = 10 + (rssi_ref > 180 ? (rssi_ref - 180) / 4 : 0);
-    if (di < 25) swr += (25 - di);
-    if (swr > 99) swr = 99;
-    return swr;
+uint16_t v_idle = 0, i_idle = 0, v_load = 0, i_load = 0;
+BOARD_ADC_GetBatteryInfo(&v_idle, &i_idle);
+BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, false);
+BK4819_SetFrequency(freq);
+BK4819_PrepareTransmit();
+BK4819_PickRXFilterPathBasedOnFrequency(freq);
+BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
+BK4819_ExitSubAu();
+BK4819_SetupPowerAmplifier(0x1C, freq);
+BK4819_WriteRegister(0x30, 0xC1FE);
+SYSTEM_DelayMs(4);
+BOARD_ADC_GetBatteryInfo(&v_load, &i_load);
+uint16_t rssi_ref = BK4819_GetRSSI();
+BK4819_SetupPowerAmplifier(0, 0);
+BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, false);
+int16_t di = (int16_t)i_load - (int16_t)i_idle;
+if (di < 0) di = 0;
+if (di < 12) return 99;
+uint16_t swr = 10 + (rssi_ref > 180 ? (rssi_ref - 180) / 4 : 0);
+if (di < 25) swr += (25 - di);
+if (swr > 99) swr = 99;
+return swr;
 }
-
 static bool start_tx_hw(void) {
-    tx_fault_code = 0;
-    uint16_t rf_temp = BK4819_ReadRegister(0x69) & 0x0FFF;
-    if (rf_temp > 2800) {
-        tx_fault_code = 2;
-        return false;
-    }
-    last_swr_x10 = measure_antenna_swr(current_freq);
-    if (last_swr_x10 > 35) {
-        tx_fault_code = 1;
-        BK4819_SetFrequency(current_freq);
-        BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-        BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
-        BK4819_RX_TurnOn();
-        return false;
-    }
-    uint16_t reg70 = BK4819_ReadRegister(0x70);
-    uint16_t reg71 = BK4819_ReadRegister(0x71);
-    uint16_t reg72 = BK4819_ReadRegister(0x72);
-    bridge_audio_off();
-    BK4819_WriteRegister(0x70, 0x0000);
-    BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, false);
-    BK4819_SetFrequency(current_freq);
-    BK4819_PrepareTransmit();
-    SYSTEM_DelayMs(5);
-    BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-    BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
-    BK4819_RX_TurnOn();
-    BK4819_SetupPowerAmplifier(tx_pa_bias, current_freq);
-    SYSTEM_DelayMs(5);
-    BK4819_WriteRegister(0x30, 0xC1FE);
-    if (reg70 & 0x8000) {
-        BK4819_WriteRegister(0x71, reg71);
-        BK4819_WriteRegister(0x72, reg72);
-        BK4819_WriteRegister(0x70, reg70);
-    } else {
-        BK4819_ExitSubAu();
-    }
-    is_transmitting = true;
-    tx_tot_ticks = 0;
-    set_leds(false, true);
-    return true;
+tx_fault_code = 0;
+uint16_t rf_temp = BK4819_ReadRegister(0x69) & 0x0FFF;
+if (rf_temp > 2800) {
+tx_fault_code = 2;
+return false;
 }
-
+last_swr_x10 = measure_antenna_swr(current_freq);
+if (last_swr_x10 > 35) {
+tx_fault_code = 1;
+BK4819_SetFrequency(current_freq);
+BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
+BK4819_RX_TurnOn();
+return false;
+}
+uint16_t reg70 = BK4819_ReadRegister(0x70);
+uint16_t reg71 = BK4819_ReadRegister(0x71);
+uint16_t reg72 = BK4819_ReadRegister(0x72);
+bridge_audio_off();
+BK4819_WriteRegister(0x70, 0x0000);
+BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, false);
+BK4819_SetFrequency(current_freq);
+BK4819_PrepareTransmit();
+SYSTEM_DelayMs(5);
+BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
+BK4819_ExitSubAu();
+BK4819_SetupPowerAmplifier(tx_pa_bias, current_freq);
+SYSTEM_DelayMs(5);
+BK4819_WriteRegister(0x30, 0xC1FE);
+if (reg70 & 0x8000) {
+BK4819_WriteRegister(0x71, reg71);
+BK4819_WriteRegister(0x72, reg72);
+BK4819_WriteRegister(0x70, reg70);
+} else {
+BK4819_ExitSubAu();
+}
+is_transmitting = true;
+tx_tot_ticks = 0;
+set_leds(false, true);
+return true;
+}
 static void stop_tx_hw(void) {
-    polar_tx_active = false;
-    polar_head = 0;
-    polar_tail = 0;
-    BK4819_WriteRegister(0x70, 0x0000);
-    BK4819_SetupPowerAmplifier(0, 0);
-    BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, false);
-    BK4819_TurnsOffTones_TurnsOnRX();
-    BK4819_SetFrequency(current_freq);
-    BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-    BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
-    BK4819_RX_TurnOn();
-    is_transmitting = false;
-    tx_tot_ticks = 0;
-    set_leds(false, false);
+polar_tx_active = false;
+polar_head = 0;
+polar_tail = 0;
+BK4819_WriteRegister(0x70, 0x0000);
+BK4819_SetupPowerAmplifier(0, 0);
+BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, false);
+BK4819_TurnsOffTones_TurnsOnRX();
+BK4819_SetFrequency(current_freq);
+BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
+BK4819_RX_TurnOn();
+is_transmitting = false;
+tx_tot_ticks = 0;
+set_leds(false, false);
 }
-
 static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
-    on_esp_link_up();
-    uint8_t b0 = (len > 0) ? read_byte(payload, 0) : 0;
-    uint8_t b1 = (len > 1) ? read_byte(payload, 1) : 0;
-    uint8_t b2 = (len > 2) ? read_byte(payload, 2) : 0;
-    uint8_t b3 = (len > 3) ? read_byte(payload, 3) : 0;
-
-    switch (cmd) {
-        case CMD_PING: {
-            ARR(uint8_t, pong, 4) = { 'Q', 'U', 'A', 'R' };
-            send_packet(CMD_PING, pong, 4);
-            break;
-        }
-        case CMD_SCREEN_FULL: {
-            if (len == 1024) {
-                memcpy((uint8_t *)gStatusLine, payload, 128);
-                memcpy((uint8_t *)gFrameBuffer, payload + 128, 896);
-                ST7565_BlitStatusLine();
-                ST7565_BlitFullScreen();
-            }
-            break;
-        }
-        case CMD_SCREEN_LINE: {
-            if (len == 129 && b0 < 8) {
-                if (b0 == 0) {
-                    memcpy((uint8_t *)gStatusLine, payload + 1, 128);
-                    ST7565_BlitStatusLine();
-                } else {
-                    memcpy((uint8_t *)gFrameBuffer + (uint16_t)(b0 - 1) * 128, payload + 1, 128);
-                    ST7565_BlitLine(b0 - 1);
-                }
-            }
-            break;
-        }
-        case CMD_SET_FREQ: {
-            if (len >= 4) {
-                uint32_t f = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
-                if (f > 100000000UL) f /= 10;
-                current_freq = f;
-                BK4819_SetFrequency(current_freq);
-                if (!is_transmitting) {
-                    BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-                }
-            }
-            break;
-        }
-        case CMD_WRITE_REG: {
-            if (len >= 3) {
-                uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
-                BK4819_WriteRegister(b0, val);
-            }
+on_esp_link_up();
+uint8_t b0 = (len > 0) ? read_byte(payload, 0) : 0;
+uint8_t b1 = (len > 1) ? read_byte(payload, 1) : 0;
+uint8_t b2 = (len > 2) ? read_byte(payload, 2) : 0;
+uint8_t b3 = (len > 3) ? read_byte(payload, 3) : 0;
+switch (cmd) {
+case CMD_PING: {
+ARR(uint8_t, pong, 4) = { 'Q', 'U', 'A', 'R' };
+send_packet(CMD_PING, pong, 4);
+break;
+}
+case CMD_SCREEN_FULL: {
+if (len == 1024) {
+memcpy((uint8_t *)gStatusLine, payload, 128);
+memcpy((uint8_t *)gFrameBuffer, payload + 128, 896);
+ST7565_BlitStatusLine();
+ST7565_BlitFullScreen();
+}
+break;
+}
+case CMD_SCREEN_LINE: {
+if (len == 129 && b0 < 8) {
+if (b0 == 0) {
+memcpy((uint8_t *)gStatusLine, payload + 1, 128);
+ST7565_BlitStatusLine();
+} else {
+memcpy((uint8_t *)gFrameBuffer + (uint16_t)(b0 - 1) * 128, payload + 1, 128);
+ST7565_BlitLine(b0 - 1);
+}
+}
+break;
+}
+case CMD_SET_FREQ: {
+if (len >= 4) {
+uint32_t f = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+if (f > 100000000UL) f /= 10;
+current_freq = f;
+BK4819_SetFrequency(current_freq);
+if (!is_transmitting) {
+BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+}
+}
+break;
+}
+case CMD_WRITE_REG: {
+if (len >= 3) {
+uint16_t val = (uint16_t)b1 | ((uint16_t)b2 << 8);
+BK4819_WriteRegister(b0, val);
+}
 break;
 }
 case CMD_READ_REG: {
 if (len >= 1) {
 uint16_t val = BK4819_ReadRegister(b0);
 ARR(uint8_t, resp, 3) = { b0, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8) };
-send_packet(CMD_GET_REG, resp, 3);
+send_packet(CMD_READ_REG, resp, 3);
 }
 break;
 }
 case CMD_SET_GPIO: {
 if (len >= 1) {
-if (b0 == 0xFF) {
+if (b0 & 0x80) {
 gpio_led_override = false;
 } else {
 gpio_led_override = true;
@@ -352,7 +331,7 @@ uint16_t vb = 0, ib = 0;
 BOARD_ADC_GetBatteryInfo(&vb, &ib);
 uint16_t temp = BK4819_ReadRegister(0x69) & 0x0FFF;
 uint16_t rssi = BK4819_GetRSSI();
-uint8_t noise = BK4819_GetExNoiseIndicator();
+uint8_t noise = BK4819_GetExNoiceIndicator();
 uint8_t glitch = BK4819_GetGlitchIndicator();
 ARR(uint8_t, tlm, 14) = {
 (uint8_t)(vb & 0xFF), (uint8_t)(vb >> 8),
@@ -371,7 +350,7 @@ break;
 case CMD_BEEP: {
 if (len >= 4) {
 uint16_t freq = (uint16_t)b0 | ((uint16_t)b1 << 8);
-uint16_t dur = (uint16_t)b2 | ((uint16_t)b3 << 8);
+uint16_t dur  = (uint16_t)b2 | ((uint16_t)b3 << 8);
 bridge_play_beep(freq);
 SYSTEM_DelayMs(dur);
 BK4819_WriteRegister(0x70, 0x0000);
@@ -425,7 +404,7 @@ break;
 case CMD_SWEEP: {
 if (len >= 9 && !is_transmitting) {
 uint32_t f_start = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
-uint32_t f_step  = (uint32_t)read_byte(payload, 4) | ((uint32_t)read_byte(payload, 5) << 8) |
+uint32_t f_step = (uint32_t)read_byte(payload, 4) | ((uint32_t)read_byte(payload, 5) << 8) |
 ((uint32_t)read_byte(payload, 6) << 16) | ((uint32_t)read_byte(payload, 7) << 24);
 uint8_t cnt = read_byte(payload, 8);
 if (f_start > 100000000UL) { f_start /= 10; f_step /= 10; }
@@ -450,10 +429,10 @@ if (len >= 1) {
 cc_active = (b0 != 0);
 if (cc_active && len >= 11) {
 cc_start_f = (uint32_t)b1 | ((uint32_t)b2 << 8) | ((uint32_t)b3 << 16) | ((uint32_t)read_byte(payload, 4) << 24);
-cc_step_f  = (uint32_t)read_byte(payload, 5) | ((uint32_t)read_byte(payload, 6) << 8) |
+cc_step_f = (uint32_t)read_byte(payload, 5) | ((uint32_t)read_byte(payload, 6) << 8) |
 ((uint32_t)read_byte(payload, 7) << 16) | ((uint32_t)read_byte(payload, 8) << 24);
 if (cc_start_f > 100000000UL) { cc_start_f /= 10; cc_step_f /= 10; }
-cc_steps  = read_byte(payload, 9);
+cc_steps = read_byte(payload, 9);
 cc_thresh = read_byte(payload, 10);
 if (!cc_steps) cc_steps = 40;
 cc_idx = 0;
@@ -553,7 +532,7 @@ break;
 case CMD_ANT_SCAN: {
 if (len >= 9 && !is_transmitting) {
 uint32_t f_start = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
-uint32_t f_step  = (uint32_t)read_byte(payload, 4) | ((uint32_t)read_byte(payload, 5) << 8) |
+uint32_t f_step = (uint32_t)read_byte(payload, 4) | ((uint32_t)read_byte(payload, 5) << 8) |
 ((uint32_t)read_byte(payload, 6) << 16) | ((uint32_t)read_byte(payload, 7) << 24);
 uint8_t cnt = read_byte(payload, 8);
 if (f_start > 100000000UL) { f_start /= 10; f_step /= 10; }
@@ -566,7 +545,7 @@ BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
 BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
 BK4819_RX_TurnOn();
-send_packet(CMD_ANT_REPORT, swr_arr, cnt);
+send_packet(EVT_ANT_REPORT, swr_arr, cnt);
 }
 break;
 }

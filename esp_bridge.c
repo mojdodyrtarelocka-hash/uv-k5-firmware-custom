@@ -57,7 +57,6 @@ static uint16_t rx_crc = 0;
 static uint16_t calc_crc = 0;
 static bool esp_connected = false;
 static uint32_t idle_ticks = 0;
-static uint32_t rng_state = 0x1337C0DE;
 static uint32_t current_freq = 43392000;
 static uint8_t tx_pa_bias = 0x20;
 static bool is_transmitting = false;
@@ -91,12 +90,6 @@ raw_key_prev = KEY_INVALID;
 raw_ptt_prev = false;
 key_debounce_ticks = 0;
 ptt_debounce_ticks = 0;
-}
-static uint32_t fast_rand(void) {
-rng_state ^= rng_state << 13;
-rng_state ^= rng_state >> 17;
-rng_state ^= rng_state << 5;
-return rng_state;
 }
 static uint16_t crc16_update(uint16_t crc, uint8_t b) {
 crc ^= (uint16_t)b << 8;
@@ -132,6 +125,23 @@ UART_Send(ftr, 2);
 static void set_leds(bool rx_on, bool tx_on) {
 BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, rx_on);
 BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, tx_on);
+}
+static void on_esp_link_up(void) {
+if (!esp_connected) {
+esp_connected = true;
+BACKLIGHT_TurnOn();
+set_leds(true, false);
+SYSTEM_DelayMs(150);
+set_leds(false, false);
+}
+idle_ticks = 0;
+}
+static void clear_display_idle(void) {
+BACKLIGHT_TurnOff();
+memset(gStatusLine, 0, sizeof(gStatusLine));
+memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
+ST7565_BlitStatusLine();
+ST7565_BlitFullScreen();
 }
 static void bridge_audio_on(void) {
 GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_AUDIO_PATH);
@@ -234,108 +244,8 @@ is_transmitting = false;
 tx_tot_ticks = 0;
 set_leds(false, false);
 }
-static const ARR(uint8_t, micro_font, 60) = {
-0x1F, 0x11, 0x1F,
-0x1B, 0x04, 0x1B,
-0x1F, 0x08, 0x1F,
-0x1C, 0x17, 0x1C,
-0x1E, 0x09, 0x1E,
-0x1F, 0x04, 0x1F,
-0x1F, 0x15, 0x11,
-0x00, 0x00, 0x00,
-0x1F, 0x15, 0x1B,
-0x1F, 0x05, 0x1A,
-0x01, 0x1F, 0x01,
-0x1F, 0x04, 0x1B,
-0x0E, 0x11, 0x11,
-0x00, 0x10, 0x00,
-0x18, 0x06, 0x01,
-0x12, 0x15, 0x09,
-0x0E, 0x11, 0x1E,
-0x10, 0x10, 0x10,
-0x15, 0x0A, 0x15,
-0x0A, 0x15, 0x0A
-};
-static void draw_status_glitchable(uint8_t x, const uint8_t *str, uint8_t len, int8_t shift_y, uint8_t glitch_mode) {
-uint8_t *sl = (uint8_t *)gStatusLine;
-uint8_t glitch_start = (fast_rand() % (len > 4 ? len - 3 : 1));
-uint8_t glitch_end = glitch_start + (fast_rand() % 5);
-for (uint8_t i = 0; i < len; i++) {
-uint8_t ch = read_byte(str, i);
-if (glitch_mode == 2 || (i >= glitch_start && i <= glitch_end)) {
-ch = (fast_rand() & 1) ? 18 : 19;
-}
-if (ch > 19) ch = 7;
-for (uint8_t col = 0; col < 3; col++) {
-uint8_t px = x + i * 4 + col;
-if (px < 128) {
-uint8_t bits = read_byte(micro_font, ch * 3 + col) << shift_y;
-write_byte(sl, px, bits);
-}
-}
-}
-}
-static void draw_micro_glitchable(uint8_t page, uint8_t x, const uint8_t *str, uint8_t len, int8_t shift_y, uint8_t glitch_mode) {
-uint8_t *fb = (uint8_t *)gFrameBuffer;
-uint8_t glitch_start = (fast_rand() % (len > 3 ? len - 2 : 1));
-uint8_t glitch_end = glitch_start + (fast_rand() % 4);
-for (uint8_t i = 0; i < len; i++) {
-uint8_t ch = read_byte(str, i);
-if (ch != 13 && glitch_mode > 0) {
-if (glitch_mode == 2 || (i >= glitch_start && i <= glitch_end)) {
-ch = (fast_rand() & 1) ? 18 : 19;
-}
-}
-if (ch > 19) ch = 7;
-for (uint8_t col = 0; col < 3; col++) {
-uint8_t px = x + i * 4 + col;
-if (px < 128) {
-uint8_t bits = read_byte(micro_font, ch * 3 + col) << shift_y;
-write_byte(fb, page * 128 + px, bits);
-}
-}
-}
-}
-static void play_typing_intro(void) {
-const ARR(uint8_t, cmd_str, 12) = {14, 15, 10, 4, 9, 10, 7, 16, 8, 4, 9, 6};
-uint8_t cursor = 17;
-memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
-ST7565_BlitFullScreen();
-for (uint8_t len = 1; len <= 12; len++) {
-memset(gStatusLine, 0, sizeof(gStatusLine));
-draw_status_glitchable(1, cmd_str, len, 1, 0);
-uint8_t cursor_x = 1 + len * 4;
-if (cursor_x < 125) draw_status_glitchable(cursor_x, &cursor, 1, 1, 0);
-ST7565_BlitStatusLine();
-SYSTEM_DelayMs(45);
-}
-for (uint8_t blink = 0; blink < 2; blink++) {
-memset(gStatusLine, 0, sizeof(gStatusLine));
-draw_status_glitchable(1, cmd_str, 12, 1, 0);
-ST7565_BlitStatusLine();
-SYSTEM_DelayMs(55);
-draw_status_glitchable(1 + 12 * 4, &cursor, 1, 1, 0);
-ST7565_BlitStatusLine();
-SYSTEM_DelayMs(55);
-}
-}
-static void render_boot_screen(uint8_t dots, uint8_t glitch_stage) {
-const ARR(uint8_t, cmd_str, 12) = {14, 15, 10, 4, 9, 10, 7, 16, 8, 4, 9, 6};
-const ARR(uint8_t, msg_str, 16) = {0, 1, 2, 3, 4, 5, 2, 6, 7, 0, 10, 8, 6, 10, 4, 7};
-const ARR(uint8_t, dots_arr, 3) = {13, 13, 13};
-uint8_t cursor = 17;
-memset(gStatusLine, 0, sizeof(gStatusLine));
-draw_status_glitchable(1, cmd_str, 12, 1, 0);
-draw_status_glitchable(1 + 12 * 4, &cursor, 1, 1, 0);
-ST7565_BlitStatusLine();
-memset(gFrameBuffer, 0, sizeof(gFrameBuffer));
-draw_micro_glitchable(3, 22, msg_str, 16, 1, glitch_stage);
-draw_micro_glitchable(3, 22 + 16 * 4, dots_arr, dots, 1, 0);
-ST7565_BlitFullScreen();
-}
 static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
-esp_connected = true;
-idle_ticks = 0;
+on_esp_link_up();
 uint8_t b0 = (len > 0) ? read_byte(payload, 0) : 0;
 uint8_t b1 = (len > 1) ? read_byte(payload, 1) : 0;
 uint8_t b2 = (len > 2) ? read_byte(payload, 2) : 0;
@@ -623,21 +533,18 @@ break;
 void ESP_Bridge_Run(void) {
 reset_key_state();
 uint16_t read_idx = 0;
-uint8_t dot_step = 1;
-uint32_t anim_timer = 0;
+uint32_t led_blink_timer = 0;
+bool led_red_state = false;
 uint32_t bat_timer = 0;
 uint32_t mic_timer = 0;
 uint32_t cc_timer = 0;
 uint32_t polar_timer = 0;
-uint8_t glitch_counter = 0;
 uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
 BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
 stop_tx_hw();
 bridge_set_contrast(32);
-BACKLIGHT_TurnOn();
-play_typing_intro();
-render_boot_screen(dot_step, 0);
+clear_display_idle();
 while (1) {
 uint16_t write_idx = DMA_CH0->ST & 0x07FFU;
 while (read_idx != write_idx) {
@@ -682,8 +589,7 @@ case 8:
 rx_crc |= ((uint16_t)b << 8);
 if (rx_crc == calc_crc) {
 if (rx_cmd == CMD_SCREEN_FULL && rx_len == 1024) {
-esp_connected = true;
-idle_ticks = 0;
+on_esp_link_up();
 ST7565_BlitStatusLine();
 ST7565_BlitFullScreen();
 } else {
@@ -785,25 +691,15 @@ mic_stream_en = false;
 cc_active = false;
 reset_key_state();
 if (is_transmitting) stop_tx_hw();
-dot_step = 1;
-play_typing_intro();
-render_boot_screen(dot_step, 0);
+clear_display_idle();
+led_blink_timer = 0;
+led_red_state = false;
 }
 } else {
-if (++anim_timer > 85000) {
-anim_timer = 0;
-dot_step = (dot_step % 3) + 1;
-glitch_counter++;
-uint8_t g_stage = 0;
-if (glitch_counter % 5 == 0) g_stage = 1;
-else if (glitch_counter % 9 == 0) g_stage = 2;
-render_boot_screen(dot_step, g_stage);
-if (g_stage > 0) {
-SYSTEM_DelayMs(65);
-render_boot_screen(dot_step, (g_stage == 2) ? 1 : 0);
-SYSTEM_DelayMs(55);
-render_boot_screen(dot_step, 0);
-}
+if (++led_blink_timer > 60000) {
+led_blink_timer = 0;
+led_red_state = !led_red_state;
+set_leds(false, led_red_state);
 }
 }
 }

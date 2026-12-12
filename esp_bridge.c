@@ -58,6 +58,9 @@ static uint16_t rx_crc = 0;
 static uint16_t calc_crc = 0;
 static bool esp_connected = false;
 static bool gpio_led_override = false;
+static bool rescue_blink_hw = false;
+static uint32_t rescue_blink_timer = 0;
+static bool rescue_blink_phase = false;
 static uint32_t idle_ticks = 0;
 static uint32_t current_freq = 43392000;
 static uint8_t tx_pa_bias = 0x20;
@@ -84,6 +87,8 @@ static uint8_t raw_key_prev = KEY_INVALID;
 static bool raw_ptt_prev = false;
 static uint32_t key_debounce_ticks = 0;
 static uint32_t ptt_debounce_ticks = 0;
+static uint16_t vbat_filtered = 0;
+static uint16_t ibat_filtered = 0;
 static void reset_key_state(void) {
 stable_key = KEY_INVALID;
 stable_ptt = false;
@@ -127,10 +132,33 @@ static void set_leds(bool rx_on, bool tx_on) {
 BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, rx_on);
 BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, tx_on);
 }
+static void sample_battery_filtered(void) {
+uint32_t sum_v = 0;
+uint32_t sum_i = 0;
+for (uint8_t k = 0; k < 8; k++) {
+uint16_t v = 0, i = 0;
+BOARD_ADC_GetBatteryInfo(&v, &i);
+sum_v += v;
+sum_i += i;
+}
+uint16_t avg_v = (uint16_t)(sum_v >> 3);
+uint16_t avg_i = (uint16_t)(sum_i >> 3);
+if (vbat_filtered == 0) {
+vbat_filtered = avg_v;
+ibat_filtered = avg_i;
+} else {
+vbat_filtered = (uint16_t)(((uint32_t)vbat_filtered * 3 + avg_v) >> 2);
+ibat_filtered = (uint16_t)(((uint32_t)ibat_filtered * 3 + avg_i) >> 2);
+}
+gBatteryCurrentVoltage = vbat_filtered;
+gBatteryCurrent = ibat_filtered;
+gBatteryVoltageAverage = vbat_filtered;
+}
 static void on_esp_link_up(void) {
 if (!esp_connected) {
 esp_connected = true;
 gpio_led_override = false;
+rescue_blink_hw = false;
 BACKLIGHT_TurnOn();
 set_leds(true, true);
 SYSTEM_DelayMs(150);
@@ -310,8 +338,17 @@ case CMD_SET_GPIO: {
 if (len >= 1) {
 if (b0 & 0x80) {
 gpio_led_override = false;
+rescue_blink_hw = false;
+set_leds(false, false);
+} else if (b0 & 0x04) {
+gpio_led_override = true;
+rescue_blink_hw = true;
+rescue_blink_timer = 0;
+rescue_blink_phase = true;
+set_leds(true, false);
 } else {
 gpio_led_override = true;
+rescue_blink_hw = false;
 set_leds((b0 & 0x01) != 0, (b0 & 0x02) != 0);
 }
 }
@@ -328,8 +365,11 @@ if (is_transmitting) stop_tx_hw();
 break;
 }
 case CMD_GET_TELEMETRY: {
-uint16_t vb = 0, ib = 0;
-BOARD_ADC_GetBatteryInfo(&vb, &ib);
+if (!is_transmitting) {
+sample_battery_filtered();
+}
+uint16_t vb = vbat_filtered;
+uint16_t ib = ibat_filtered;
 uint16_t temp = BK4819_ReadRegister(0x69) & 0x0FFF;
 uint16_t rssi = BK4819_GetRSSI();
 uint8_t noise = BK4819_GetExNoiceIndicator();
@@ -564,6 +604,7 @@ uint32_t mic_timer = 0;
 uint32_t cc_timer = 0;
 uint32_t polar_timer = 0;
 uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
+sample_battery_filtered();
 BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
 stop_tx_hw();
@@ -612,6 +653,13 @@ handle_command(rx_cmd, cmd_buf, rx_len);
 }
 rx_state = 0;
 break;
+}
+}
+if (rescue_blink_hw && esp_connected) {
+if (++rescue_blink_timer >= 28000) {
+rescue_blink_timer = 0;
+rescue_blink_phase = !rescue_blink_phase;
+set_leds(rescue_blink_phase, !rescue_blink_phase);
 }
 }
 if (is_transmitting) {
@@ -666,8 +714,9 @@ if (++cc_idx >= cc_steps) cc_idx = 0;
 }
 if (++bat_timer > 400000) {
 bat_timer = 0;
-BOARD_ADC_GetBatteryInfo(&gBatteryCurrentVoltage, &gBatteryCurrent);
-gBatteryVoltageAverage = gBatteryCurrentVoltage;
+if (!is_transmitting) {
+sample_battery_filtered();
+}
 if (!is_transmitting && esp_connected && !gpio_led_override) {
 uint16_t rssi_now = BK4819_GetRSSI();
 set_leds(rssi_now > 115, tx_fault_code != 0);
@@ -702,6 +751,7 @@ send_packet(EVT_KEY_CHANGE, evt, 2);
 if (++idle_ticks > 2500000) {
 esp_connected = false;
 gpio_led_override = false;
+rescue_blink_hw = false;
 mic_stream_en = false;
 cc_active = false;
 reset_key_state();

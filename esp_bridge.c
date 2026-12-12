@@ -20,6 +20,7 @@
 #define SYNC3 0xCC
 #define KEY_DEBOUNCE_THRESHOLD 80
 #define PTT_DEBOUNCE_THRESHOLD 80
+#define POLAR_BUF_SIZE 512
 enum {
 CMD_PING          = 0x01,
 CMD_SCREEN_FULL   = 0x02,

@@ -151,7 +151,7 @@ uint16_t cal = bat_cal_760;
 if (raw_adc < 1200 && cal > 1200) {
 cal = cal / 2;
 }
-uint32_t mv = ((uint32_t)raw_adc * 7600UL) / (uint32_t)cal;
+uint32_t mv = ((uint32_t)raw_adc * 7412UL) / (uint32_t)cal;
 if (mv > 12000) mv = 12000;
 return (uint16_t)mv;
 }

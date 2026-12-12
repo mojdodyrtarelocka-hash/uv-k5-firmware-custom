@@ -621,7 +621,6 @@ break;
 }
 }
 void ESP_Bridge_Run(void) {
-SETTINGS_LoadCalibration();
 reset_key_state();
 uint16_t read_idx = 0;
 uint8_t dot_step = 1;

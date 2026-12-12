@@ -87,7 +87,7 @@ static uint8_t raw_key_prev = KEY_INVALID;
 static bool raw_ptt_prev = false;
 static uint32_t key_debounce_ticks = 0;
 static uint32_t ptt_debounce_ticks = 0;
-static uint16_t vbat_filtered = 0;
+static uint16_t vbat_mv_filtered = 0;
 static uint16_t ibat_filtered = 0;
 static void reset_key_state(void) {
 stable_key = KEY_INVALID;
@@ -132,6 +132,13 @@ static void set_leds(bool rx_on, bool tx_on) {
 BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, rx_on);
 BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, tx_on);
 }
+static uint16_t calc_battery_mv_ijv(uint16_t raw_adc) {
+uint16_t cal = gBatteryCalibration[3];
+if (cal == 0 || cal == 0xFFFF) cal = 1900;
+uint32_t mv = ((uint32_t)raw_adc * 7600UL) / (uint32_t)cal;
+if (mv > 12000) mv = 12000;
+return (uint16_t)mv;
+}
 static void sample_battery_filtered(void) {
 uint32_t sum_v = 0;
 uint32_t sum_i = 0;
@@ -141,18 +148,19 @@ BOARD_ADC_GetBatteryInfo(&v, &i);
 sum_v += v;
 sum_i += i;
 }
-uint16_t avg_v = (uint16_t)(sum_v >> 3);
+uint16_t avg_raw = (uint16_t)(sum_v >> 3);
 uint16_t avg_i = (uint16_t)(sum_i >> 3);
-if (vbat_filtered == 0) {
-vbat_filtered = avg_v;
+uint16_t mv = calc_battery_mv_ijv(avg_raw);
+if (vbat_mv_filtered == 0) {
+vbat_mv_filtered = mv;
 ibat_filtered = avg_i;
 } else {
-vbat_filtered = (uint16_t)(((uint32_t)vbat_filtered * 3 + avg_v) >> 2);
-ibat_filtered = (uint16_t)(((uint32_t)ibat_filtered * 3 + avg_i) >> 2);
+vbat_mv_filtered = (uint16_t)(((uint32_t)vbat_mv_filtered * 3UL + mv) >> 2);
+ibat_filtered = (uint16_t)(((uint32_t)ibat_filtered * 3UL + avg_i) >> 2);
 }
-gBatteryCurrentVoltage = vbat_filtered;
+gBatteryCurrentVoltage = avg_raw;
 gBatteryCurrent = ibat_filtered;
-gBatteryVoltageAverage = vbat_filtered;
+gBatteryVoltageAverage = avg_raw;
 }
 static void on_esp_link_up(void) {
 if (!esp_connected) {
@@ -368,7 +376,7 @@ case CMD_GET_TELEMETRY: {
 if (!is_transmitting) {
 sample_battery_filtered();
 }
-uint16_t vb = vbat_filtered;
+uint16_t vb = vbat_mv_filtered;
 uint16_t ib = ibat_filtered;
 uint16_t temp = BK4819_ReadRegister(0x69) & 0x0FFF;
 uint16_t rssi = BK4819_GetRSSI();

@@ -265,6 +265,7 @@ break;
 }
 case CMD_SCREEN_LINE: {
 if (len == 129 && b0 < 8) {
+memcpy((uint8_t *)gFrameBuffer + (uint16_t)b0 * 128, payload + 1, 128);
 ST7565_BlitLine(b0);
 }
 break;

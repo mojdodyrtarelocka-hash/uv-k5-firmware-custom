@@ -22,6 +22,7 @@
 #define KEY_DEBOUNCE_THRESHOLD 80
 #define PTT_DEBOUNCE_THRESHOLD 80
 #define POLAR_BUF_SIZE 512
+#define CAL_IDX_760 3
 enum {
 CMD_PING          = 0x01,
 CMD_SCREEN_FULL   = 0x02,
@@ -138,15 +139,19 @@ static void load_battery_calibration(void) {
 ARR(uint16_t, cal, 6);
 memset(cal, 0, sizeof(cal));
 EEPROM_ReadBuffer(0x1F40, cal, sizeof(cal));
-uint16_t c3 = cal[3];
-if (c3 >= 1400 && c3 <= 2400) {
+uint16_t c3 = cal[CAL_IDX_760];
+if (c3 >= 600 && c3 <= 2500) {
 bat_cal_760 = c3;
 } else {
 bat_cal_760 = 1900;
 }
 }
 static uint16_t calc_battery_mv_ijv(uint16_t raw_adc) {
-uint32_t mv = ((uint32_t)raw_adc * 7600UL) / (uint32_t)bat_cal_760;
+uint16_t cal = bat_cal_760;
+if (raw_adc < 1200 && cal > 1200) {
+cal = cal / 2;
+}
+uint32_t mv = ((uint32_t)raw_adc * 7600UL) / (uint32_t)cal;
 if (mv > 12000) mv = 12000;
 return (uint16_t)mv;
 }

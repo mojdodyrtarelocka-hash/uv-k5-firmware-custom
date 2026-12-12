@@ -6,6 +6,7 @@
 #include "driver/backlight.h"
 #include "driver/gpio.h"
 #include "driver/system.h"
+#include "driver/eeprom.h"
 #include "bsp/dp32g030/gpio.h"
 #include "bsp/dp32g030/dma.h"
 #include "bsp/dp32g030/uart.h"
@@ -87,6 +88,7 @@ static uint8_t raw_key_prev = KEY_INVALID;
 static bool raw_ptt_prev = false;
 static uint32_t key_debounce_ticks = 0;
 static uint32_t ptt_debounce_ticks = 0;
+static uint16_t bat_cal_760 = 1900;
 static uint16_t vbat_mv_filtered = 0;
 static uint16_t ibat_filtered = 0;
 static void reset_key_state(void) {
@@ -132,10 +134,19 @@ static void set_leds(bool rx_on, bool tx_on) {
 BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, rx_on);
 BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, tx_on);
 }
+static void load_battery_calibration(void) {
+ARR(uint16_t, cal, 6);
+memset(cal, 0, sizeof(cal));
+EEPROM_ReadBuffer(0x1F40, cal, sizeof(cal));
+uint16_t c3 = cal[3];
+if (c3 >= 1400 && c3 <= 2400) {
+bat_cal_760 = c3;
+} else {
+bat_cal_760 = 1900;
+}
+}
 static uint16_t calc_battery_mv_ijv(uint16_t raw_adc) {
-uint16_t cal = gBatteryCalibration[3];
-if (cal == 0 || cal == 0xFFFF) cal = 1900;
-uint32_t mv = ((uint32_t)raw_adc * 7600UL) / (uint32_t)cal;
+uint32_t mv = ((uint32_t)raw_adc * 7600UL) / (uint32_t)bat_cal_760;
 if (mv > 12000) mv = 12000;
 return (uint16_t)mv;
 }
@@ -612,6 +623,7 @@ uint32_t mic_timer = 0;
 uint32_t cc_timer = 0;
 uint32_t polar_timer = 0;
 uint8_t *uart_buf = (uint8_t *)UART_DMA_Buffer;
+load_battery_calibration();
 sample_battery_filtered();
 BK4819_SetFrequency(current_freq);
 BK4819_PickRXFilterPathBasedOnFrequency(current_freq);

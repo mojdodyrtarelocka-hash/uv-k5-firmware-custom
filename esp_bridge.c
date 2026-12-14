@@ -351,13 +351,13 @@ send_packet(CMD_READ_REG, resp, 3);
 }
 break;
 }
-    case CMD_SET_GPIO: {
+        case CMD_SET_GPIO: {
         if (len >= 1) {
             if (b0 & 0x80) {
                 gpio_led_override = false;
                 rescue_blink_hw = false;
                 set_leds(false, false);
-                GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN3_FLASHLIGHT);
+                GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
             } else if (b0 & 0x04) {
                 gpio_led_override = true;
                 rescue_blink_hw = true;
@@ -370,13 +370,14 @@ break;
                 set_leds((b0 & 0x01) != 0, (b0 & 0x02) != 0);
             }
             if (b0 & 0x08) {
-                GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN3_FLASHLIGHT);
+                GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
             } else {
-                GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN3_FLASHLIGHT);
+                GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN_FLASHLIGHT);
             }
         }
         break;
     }
+
 
 case CMD_SET_PTT: {
 if (len >= 2 && b1 == 0x5A) {
@@ -455,17 +456,18 @@ BK4819_RX_TurnOn();
 }
 break;
 }
-case CMD_SET_BACKLIGHT: {
-    if (len >= 1) {
-        backlight_level = (b0 > 10) ? 10 : b0;
-        if (backlight_level == 0) {
-            GPIO_ClearBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
-        } else if (backlight_level >= 10) {
-            GPIO_SetBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
+    case CMD_SET_BACKLIGHT: {
+        if (len >= 1) {
+            backlight_level = (b0 > 10) ? 10 : b0;
+            if (backlight_level == 0) {
+                GPIO_ClearBit(&GPIOB->DATA, GPIOB_PIN_BACKLIGHT);
+            } else if (backlight_level >= 10) {
+                GPIO_SetBit(&GPIOB->DATA, GPIOB_PIN_BACKLIGHT);
+            }
         }
+        break;
     }
-    break;
-}
+
 
 case CMD_SWEEP: {
 if (len >= 9 && !is_transmitting) {
@@ -720,9 +722,9 @@ if (mic_stream_en && esp_connected && ++mic_timer >= 1) {
     if (backlight_level > 0 && backlight_level < 10) {
         if (++bl_pwm_cnt >= 10) bl_pwm_cnt = 0;
         if (bl_pwm_cnt < backlight_level) {
-            GPIO_SetBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
+            GPIO_SetBit(&GPIOB->DATA, GPIOB_PIN_BACKLIGHT);
         } else {
-            GPIO_ClearBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
+            GPIO_ClearBit(&GPIOB->DATA, GPIOB_PIN_BACKLIGHT);
         }
     }
 

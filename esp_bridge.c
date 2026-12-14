@@ -148,6 +148,7 @@ bat_cal_760 = c3;
 bat_cal_760 = 1900;
 }
 }
+
 static uint16_t calc_battery_mv_ijv(uint16_t raw_adc) {
     uint16_t cal = bat_cal_760;
     if (cal == 0) cal = 1900;
@@ -156,10 +157,7 @@ static uint16_t calc_battery_mv_ijv(uint16_t raw_adc) {
     return (uint16_t)mv;
 }
 
-uint32_t mv = ((uint32_t)raw_adc * 7412UL) / (uint32_t)cal;
-if (mv > 12000) mv = 12000;
-return (uint16_t)mv;
-}
+
 static void sample_battery_filtered(void) {
 uint32_t sum_v = 0;
 uint32_t sum_i = 0;

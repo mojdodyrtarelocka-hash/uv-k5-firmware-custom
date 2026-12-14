@@ -709,19 +709,19 @@ BK4819_WriteRegister(0x36, ((uint16_t)amp << 8) | 0xA2);
 BK4819_SetFrequency((uint32_t)((int32_t)current_freq + (int32_t)df * 3));
 }
 }
-if (mic_stream_en && esp_connected && ++mic_timer >= 280) {
-mic_timer = 0;
-uint16_t disc = BK4819_ReadRegister(0x64);
-uint16_t rssi = BK4819_GetRSSI();
-write_byte(mic_buf, mic_pos, (uint8_t)(disc >> 8));
-mic_pos++;
-write_byte(mic_buf, mic_pos, (rssi > 255) ? 255 : (uint8_t)rssi);
-mic_pos++;
-if (mic_pos >= 64) {
-send_packet(EVT_MIC_AUDIO, mic_buf, 64);
-mic_pos = 0;
+if (mic_stream_en && esp_connected && ++mic_timer >= 1) {
+    mic_timer = 0;
+    uint16_t disc = BK4819_ReadRegister(0x64);
+    write_byte(mic_buf, mic_pos, (uint8_t)(disc & 0xFF));
+    mic_pos++;
+    write_byte(mic_buf, mic_pos, (uint8_t)(disc >> 8));
+    mic_pos++;
+    if (mic_pos >= 64) {
+        send_packet(EVT_MIC_AUDIO, mic_buf, 64);
+        mic_pos = 0;
+    }
 }
-}
+
 if (cc_active && esp_connected && ++cc_timer >= 1200) {
 cc_timer = 0;
 uint32_t f = cc_start_f + cc_step_f * cc_idx;

@@ -92,6 +92,8 @@ static uint32_t ptt_debounce_ticks = 0;
 static uint16_t bat_cal_760 = 1900;
 static uint16_t vbat_mv_filtered = 0;
 static uint16_t ibat_filtered = 0;
+static uint8_t backlight_level = 10;
+static uint8_t bl_pwm_cnt = 0;
 static void reset_key_state(void) {
 stable_key = KEY_INVALID;
 stable_ptt = false;
@@ -243,48 +245,36 @@ if (swr > 99) swr = 99;
 return swr;
 }
 static bool start_tx_hw(void) {
-tx_fault_code = 0;
-uint16_t rf_temp = BK4819_ReadRegister(0x69) & 0x0FFF;
-if (rf_temp > 2800) {
-tx_fault_code = 2;
-return false;
+    tx_fault_code = 0;
+    uint16_t reg70 = BK4819_ReadRegister(0x70);
+    uint16_t reg71 = BK4819_ReadRegister(0x71);
+    uint16_t reg72 = BK4819_ReadRegister(0x72);
+    bridge_audio_off();
+    BK4819_WriteRegister(0x70, 0x0000);
+    BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, false);
+    BK4819_SetFrequency(current_freq);
+    BK4819_PrepareTransmit();
+    SYSTEM_DelayMs(5);
+    BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
+    BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
+    BK4819_ExitSubAu();
+    BK4819_SetupPowerAmplifier(tx_pa_bias, current_freq);
+    SYSTEM_DelayMs(5);
+    BK4819_WriteRegister(0x30, 0xC1FE);
+    BK4819_WriteRegister(0x50, 0x3B20);
+    if (reg70 & 0x8000) {
+        BK4819_WriteRegister(0x71, reg71);
+        BK4819_WriteRegister(0x72, reg72);
+        BK4819_WriteRegister(0x70, reg70);
+    } else {
+        BK4819_ExitSubAu();
+    }
+    is_transmitting = true;
+    tx_tot_ticks = 0;
+    set_leds(false, true);
+    return true;
 }
-last_swr_x10 = measure_antenna_swr(current_freq);
-if (last_swr_x10 > 35) {
-tx_fault_code = 1;
-BK4819_SetFrequency(current_freq);
-BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
-BK4819_RX_TurnOn();
-return false;
-}
-uint16_t reg70 = BK4819_ReadRegister(0x70);
-uint16_t reg71 = BK4819_ReadRegister(0x71);
-uint16_t reg72 = BK4819_ReadRegister(0x72);
-bridge_audio_off();
-BK4819_WriteRegister(0x70, 0x0000);
-BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, false);
-BK4819_SetFrequency(current_freq);
-BK4819_PrepareTransmit();
-SYSTEM_DelayMs(5);
-BK4819_PickRXFilterPathBasedOnFrequency(current_freq);
-BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, true);
-BK4819_ExitSubAu();
-BK4819_SetupPowerAmplifier(tx_pa_bias, current_freq);
-SYSTEM_DelayMs(5);
-BK4819_WriteRegister(0x30, 0xC1FE);
-if (reg70 & 0x8000) {
-BK4819_WriteRegister(0x71, reg71);
-BK4819_WriteRegister(0x72, reg72);
-BK4819_WriteRegister(0x70, reg70);
-} else {
-BK4819_ExitSubAu();
-}
-is_transmitting = true;
-tx_tot_ticks = 0;
-set_leds(false, true);
-return true;
-}
+
 static void stop_tx_hw(void) {
 polar_tx_active = false;
 polar_head = 0;
@@ -361,26 +351,33 @@ send_packet(CMD_READ_REG, resp, 3);
 }
 break;
 }
-case CMD_SET_GPIO: {
-if (len >= 1) {
-if (b0 & 0x80) {
-gpio_led_override = false;
-rescue_blink_hw = false;
-set_leds(false, false);
-} else if (b0 & 0x04) {
-gpio_led_override = true;
-rescue_blink_hw = true;
-rescue_blink_timer = 0;
-rescue_blink_phase = true;
-set_leds(true, false);
-} else {
-gpio_led_override = true;
-rescue_blink_hw = false;
-set_leds((b0 & 0x01) != 0, (b0 & 0x02) != 0);
-}
-}
-break;
-}
+    case CMD_SET_GPIO: {
+        if (len >= 1) {
+            if (b0 & 0x80) {
+                gpio_led_override = false;
+                rescue_blink_hw = false;
+                set_leds(false, false);
+                GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN3_FLASHLIGHT);
+            } else if (b0 & 0x04) {
+                gpio_led_override = true;
+                rescue_blink_hw = true;
+                rescue_blink_timer = 0;
+                rescue_blink_phase = true;
+                set_leds(true, false);
+            } else {
+                gpio_led_override = true;
+                rescue_blink_hw = false;
+                set_leds((b0 & 0x01) != 0, (b0 & 0x02) != 0);
+            }
+            if (b0 & 0x08) {
+                GPIO_SetBit(&GPIOC->DATA, GPIOC_PIN3_FLASHLIGHT);
+            } else {
+                GPIO_ClearBit(&GPIOC->DATA, GPIOC_PIN3_FLASHLIGHT);
+            }
+        }
+        break;
+    }
+
 case CMD_SET_PTT: {
 if (len >= 2 && b1 == 0x5A) {
 if (b0 == 1) {
@@ -459,16 +456,17 @@ BK4819_RX_TurnOn();
 break;
 }
 case CMD_SET_BACKLIGHT: {
-if (len >= 1) {
-if (b0) BACKLIGHT_TurnOn();
-else BACKLIGHT_TurnOff();
+    if (len >= 1) {
+        backlight_level = (b0 > 10) ? 10 : b0;
+        if (backlight_level == 0) {
+            GPIO_ClearBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
+        } else if (backlight_level >= 10) {
+            GPIO_SetBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
+        }
+    }
+    break;
 }
-break;
-}
-case CMD_SET_CONTRAST: {
-if (len >= 1) bridge_set_contrast(b0);
-break;
-}
+
 case CMD_SWEEP: {
 if (len >= 9 && !is_transmitting) {
 uint32_t f_start = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
@@ -691,16 +689,11 @@ set_leds(rescue_blink_phase, !rescue_blink_phase);
 }
 }
 if (is_transmitting) {
-if (++tx_tot_ticks > 3000000) {
-stop_tx_hw();
-} else if ((tx_tot_ticks & 0x3FFF) == 0) {
-uint16_t t_now = BK4819_ReadRegister(0x69) & 0x0FFF;
-if (t_now > 2900) {
-tx_fault_code = 2;
-stop_tx_hw();
+    if (++tx_tot_ticks > 3000000) {
+        stop_tx_hw();
+    }
 }
-}
-}
+
 if (is_transmitting && polar_tx_active && polar_head != polar_tail) {
 if (++polar_timer >= 1) {
 polar_timer = 0;
@@ -719,11 +712,20 @@ if (mic_stream_en && esp_connected && ++mic_timer >= 1) {
     mic_pos++;
     write_byte(mic_buf, mic_pos, (uint8_t)(disc >> 8));
     mic_pos++;
-    if (mic_pos >= 64) {
-        send_packet(EVT_MIC_AUDIO, mic_buf, 64);
-        mic_pos = 0;
+            if (mic_pos >= 64) {
+            send_packet(EVT_MIC_AUDIO, mic_buf, 64);
+            mic_pos = 0;
+        }
     }
-}
+    if (backlight_level > 0 && backlight_level < 10) {
+        if (++bl_pwm_cnt >= 10) bl_pwm_cnt = 0;
+        if (bl_pwm_cnt < backlight_level) {
+            GPIO_SetBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
+        } else {
+            GPIO_ClearBit(&GPIOB->DATA, GPIOB_PIN6_BACKLIGHT);
+        }
+    }
+
 
 if (cc_active && esp_connected && ++cc_timer >= 1200) {
 cc_timer = 0;

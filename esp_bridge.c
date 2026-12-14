@@ -21,7 +21,7 @@
 #define SYNC3 0xCC
 #define KEY_DEBOUNCE_THRESHOLD 80
 #define PTT_DEBOUNCE_THRESHOLD 80
-#define POLAR_BUF_SIZE 512
+#define POLAR_BUF_SIZE 4096
 #define CAL_IDX_760 3
 enum {
 CMD_PING          = 0x01,
@@ -147,10 +147,13 @@ bat_cal_760 = 1900;
 }
 }
 static uint16_t calc_battery_mv_ijv(uint16_t raw_adc) {
-uint16_t cal = bat_cal_760;
-if (raw_adc < 1200 && cal > 1200) {
-cal = cal / 2;
+    uint16_t cal = bat_cal_760;
+    if (cal == 0) cal = 1900;
+    uint32_t mv = ((uint32_t)raw_adc * 8020UL) / (uint32_t)cal;
+    if (mv > 12000) mv = 12000;
+    return (uint16_t)mv;
 }
+
 uint32_t mv = ((uint32_t)raw_adc * 7412UL) / (uint32_t)cal;
 if (mv > 12000) mv = 12000;
 return (uint16_t)mv;
@@ -699,7 +702,7 @@ stop_tx_hw();
 }
 }
 if (is_transmitting && polar_tx_active && polar_head != polar_tail) {
-if (++polar_timer >= 140) {
+if (++polar_timer >= 1) {
 polar_timer = 0;
 uint8_t amp = read_byte(polar_buf, polar_tail);
 int8_t df = (int8_t)read_byte(polar_buf, polar_tail + 1);

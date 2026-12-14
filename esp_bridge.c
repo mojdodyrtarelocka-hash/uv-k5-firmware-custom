@@ -90,6 +90,7 @@ static bool raw_ptt_prev = false;
 static uint32_t key_debounce_ticks = 0;
 static uint32_t ptt_debounce_ticks = 0;
 static uint16_t bat_cal_760 = 1900;
+static uint16_t bat_cal_low = 1500;
 static uint16_t vbat_mv_filtered = 0;
 static uint16_t ibat_filtered = 0;
 static uint8_t backlight_level = 10;
@@ -137,23 +138,33 @@ static void set_leds(bool rx_on, bool tx_on) {
 BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, rx_on);
 BK4819_ToggleGpioOut(BK4819_GPIO5_PIN1_RED, tx_on);
 }
-static void load_battery_calibration(void) {
-ARR(uint16_t, cal, 6);
-memset(cal, 0, sizeof(cal));
-EEPROM_ReadBuffer(0x1F40, cal, sizeof(cal));
-uint16_t c3 = cal[CAL_IDX_760];
-if (c3 >= 600 && c3 <= 2500) {
-bat_cal_760 = c3;
-} else {
-bat_cal_760 = 1900;
-}
-}
 
+
+
+static void load_battery_calibration(void) {
+    ARR(uint16_t, cal, 6);
+    memset(cal, 0, sizeof(cal));
+    EEPROM_ReadBuffer(0x1F40, cal, sizeof(cal));
+    uint16_t c_low = cal[0];
+    uint16_t c_760 = cal[CAL_IDX_760];
+    if (c_760 >= 600 && c_760 <= 2500) {
+        bat_cal_760 = c_760;
+    } else {
+        bat_cal_760 = 1900;
+    }
+    if (c_low >= 400 && c_low < bat_cal_760) {
+        bat_cal_low = c_low;
+    } else {
+        bat_cal_low = (uint16_t)(((uint32_t)bat_cal_760 * 6000UL) / 7600UL);
+    }
+}
 
 static uint16_t calc_battery_mv_ijv(uint16_t raw_adc) {
-    uint16_t cal = bat_cal_760;
-    if (cal == 0) cal = 1900;
-    uint32_t mv = ((uint32_t)raw_adc * 7590UL) / (uint32_t)cal;
+    int32_t c_low = (int32_t)bat_cal_low;
+    int32_t c_760 = (int32_t)bat_cal_760;
+    if (c_760 <= c_low) c_760 = c_low + 400;
+    int32_t mv = 6000 + (((int32_t)raw_adc - c_low) * 1600) / (c_760 - c_low);
+    if (mv < 0) mv = 0;
     if (mv > 12000) mv = 12000;
     return (uint16_t)mv;
 }

@@ -675,14 +675,16 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
                     polar_head = next;
                 }
             }
-            if (!is_transmitting && polar_head != polar_tail) {
-                if (start_tx_hw()) {
+            if (polar_head != polar_tail) {
+                if (!is_transmitting && !start_tx_hw()) {
+                    polar_head = 0;
+                    polar_tail = 0;
+                    break;
+                }
+                if (!polar_tx_active) {
                     BK4819_WriteRegister(0x7D, 0x0000);
                     BK4819_WriteRegister(0x40, 0x1800);
                     polar_tx_active = true;
-                } else {
-                    polar_head = 0;
-                    polar_tail = 0;
                 }
             }
             break;
@@ -890,14 +892,13 @@ void ESP_Bridge_Run(void) {
                 ARR(uint8_t, evt, 2) = { stable_key, stable_ptt ? 1 : 0 };
                 send_packet(EVT_KEY_CHANGE, evt, 2);
             }
-            if (++idle_ticks > 2500000) {
+            if (++idle_ticks > 2500000 && !is_transmitting && polar_head == polar_tail) {
                 esp_connected = false;
                 gpio_led_override = false;
                 rescue_blink_hw = false;
                 mic_stream_en = false;
                 cc_active = false;
                 reset_key_state();
-                if (is_transmitting) stop_tx_hw();
                 clear_display_idle();
                 led_blink_timer = 0;
                 led_red_state = false;

@@ -330,6 +330,7 @@ static void stop_tx_hw(void) {
     polar_tx_active = false;
     polar_head = 0;
     polar_tail = 0;
+    BK4819_WriteRegister(0x72, 0x0000);
     BK4819_WriteRegister(0x70, 0x0000);
     BK4819_SetupPowerAmplifier(0, 0);
     BK4819_ToggleGpioOut(BK4819_GPIO1_PIN29_PA_ENABLE, false);
@@ -442,7 +443,6 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
             break;
         }
         case CMD_TX_BURST: {
-            /* Payload: [freq:4 LE][pa_level:1][tx_on:1][tot_sec:1] */
             if (len >= 6) {
                 uint32_t f = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
                 if (f > 100000000UL) f /= 10;
@@ -651,11 +651,14 @@ static void handle_command(uint8_t cmd, const uint8_t *payload, uint16_t len) {
                 uint8_t to_air = b2;
                 if (freq == 0) {
                     BK4819_WriteRegister(0x70, 0x0000);
+                    BK4819_WriteRegister(0x72, 0x0000);
                     if (!to_air && !is_transmitting) {
                         bridge_audio_off();
                     }
                 } else if (to_air) {
                     BK4819_WriteRegister(0x71, (uint16_t)(freq * 10.3244f));
+                    BK4819_WriteRegister(0x72, 0x3FFF);
+                    BK4819_WriteRegister(0x3B, 0x26FF);
                     BK4819_WriteRegister(0x70, 0x807F);
                 } else {
                     bridge_play_beep(freq);
